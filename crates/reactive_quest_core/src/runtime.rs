@@ -7,11 +7,16 @@ use slotmap::{SlotMap, new_key_type};
 use std::{
     any::Any,
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     mem::take,
     panic::{AssertUnwindSafe, Location, catch_unwind},
     rc::Rc,
 };
+
+/// The most rounds in one frame. What's left after that waits for the next frame.
+pub const MAX_ROUNDS: usize = 100;
+/// The most effects that run in one frame. What's left after that waits for the next frame.
+pub const MAX_DELIVERIES: usize = 100_000;
 
 new_key_type! {
     pub(crate) struct Key;
@@ -72,6 +77,9 @@ pub(crate) struct Runtime {
     /// The effects for the next round.
     queue: RefCell<BTreeSet<(u64, Key)>>,
     in_frame: Cell<bool>,
+    round: Cell<usize>,
+    /// The signals written during this frame, and the last round that did it.
+    written: RefCell<HashMap<Key, usize>>,
     /// The panics since the last report.
     panics: RefCell<Vec<Panic>>,
 }
@@ -97,6 +105,8 @@ impl Runtime {
             owner: Cell::new(root),
             queue: RefCell::default(),
             in_frame: Cell::new(false),
+            round: Cell::new(0),
+            written: RefCell::default(),
             panics: RefCell::default(),
         }
     }
@@ -170,6 +180,9 @@ impl Runtime {
     pub fn changed(&self, key: Key) {
         let mut nodes = self.nodes.borrow_mut();
         let Some(node) = nodes.get(key) else { return };
+        if self.in_frame.get() && node.kind == Kind::Signal {
+            self.written.borrow_mut().insert(key, self.round.get());
+        }
         let mut todo: Vec<_> = node.readers.iter().map(|&reader| (reader, State::Dirty)).collect();
         while let Some((key, state)) = todo.pop() {
             let Some(node) = nodes.get_mut(key) else { continue };
@@ -275,21 +288,49 @@ impl Runtime {
 
     fn deliver(&self) -> FrameReport {
         let mut report = FrameReport::default();
+        self.round.set(0);
+        self.written.borrow_mut().clear();
         loop {
             let mut round = self.queue.take();
             if round.is_empty() {
                 return report;
             }
+            if report.rounds == MAX_ROUNDS {
+                return self.cut_off(report, round);
+            }
             report.rounds += 1;
-            while let Some((_, key)) = round.pop_first() {
+            self.round.set(report.rounds);
+            while let Some((order, key)) = round.pop_first() {
                 // Another effect in this round may have removed it.
                 let made_at = self.nodes.borrow().get(key).map(|node| node.made_at);
                 let Some(made_at) = made_at else { continue };
+                if report.deliveries == MAX_DELIVERIES {
+                    round.insert((order, key));
+                    return self.cut_off(report, round);
+                }
                 let mut ran = false;
                 let panicked = self.contain(made_at, || ran = self.refresh(key));
                 report.deliveries += usize::from(ran || panicked);
             }
         }
+    }
+
+    /// Leaves the rest for the next frame.
+    fn cut_off(&self, report: FrameReport, rest: BTreeSet<(u64, Key)>) -> FrameReport {
+        self.queue.borrow_mut().extend(rest);
+        let nodes = self.nodes.borrow();
+        // Only the last ten rounds. What changed earlier has settled since.
+        let mut unsettled: Vec<_> = self
+            .written
+            .borrow()
+            .iter()
+            .filter(|&(_, &round)| round + 10 > report.rounds)
+            .filter_map(|(&key, _)| nodes.get(key))
+            .map(|node| (node.order, node.made_at))
+            .collect();
+        unsettled.sort_by_key(|&(order, _)| order);
+        let unsettled = unsettled.into_iter().map(|(_, made_at)| made_at).collect();
+        FrameReport { cut_off: true, unsettled, ..report }
     }
 }
 
@@ -329,6 +370,10 @@ pub struct FrameReport {
     pub rounds: usize,
     /// How many effects ran.
     pub deliveries: usize,
+    /// Whether the frame reached a limit and left the rest for the next one.
+    pub cut_off: bool,
+    /// If it was cut off, the lines that made the signals that kept changing until then.
+    pub unsettled: Vec<&'static Location<'static>>,
     /// The panics since the last report. Everything else still ran.
     pub panics: Vec<Panic>,
 }
@@ -345,7 +390,8 @@ pub struct Panic {
 /// Delivers every change since the last call, until nothing is left to do. Call it once per frame.
 ///
 /// Each effect that read a changed signal runs once per round, with the latest values. If that
-/// changes more signals, there's another round. A call from inside a frame does nothing.
+/// changes more signals, there's another round, up to [`MAX_ROUNDS`] and [`MAX_DELIVERIES`]. A call
+/// from inside a frame does nothing.
 pub fn frame() -> FrameReport {
     let rt = rt();
     if rt.in_frame.replace(true) {
