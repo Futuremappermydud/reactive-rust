@@ -87,6 +87,7 @@ pub fn expand(_attr: TokenStream, item: TokenStream) -> TokenStream {
         quote! { #ident: #ty }
     });
 
+    let core = crate::core_crate();
     let mut new_args = Vec::new();
     let mut new_inits = Vec::new();
     let mut optional_methods = Vec::new();
@@ -95,23 +96,23 @@ pub fn expand(_attr: TokenStream, item: TokenStream) -> TokenStream {
         let ident = &p.ident;
         match (&p.kind, &p.default) {
             (ParamKind::Children, _) => {
-                new_inits.push(quote! { #ident: ::reactive_quest_core::Children::empty() });
+                new_inits.push(quote! { #ident: #core::Children::empty() });
                 optional_methods.push(quote! {
-                    #vis fn children(mut self, children: impl ::core::convert::Into<::reactive_quest_core::Children>) -> Self {
+                    #vis fn children(mut self, children: impl ::core::convert::Into<#core::Children>) -> Self {
                         self.#ident = children.into();
                         self
                     }
                 });
             }
             (_, None) => {
-                let (arg_ty, conv) = input_type_and_conv(&p.kind, &p.ty, ident);
+                let (arg_ty, conv) = input_type_and_conv(&core, &p.kind, &p.ty, ident);
                 new_args.push(quote! { #ident: #arg_ty });
                 new_inits.push(quote! { #ident: #conv });
             }
             (_, Some(default_expr)) => {
-                let init = default_init(&p.kind, default_expr.as_ref());
+                let init = default_init(&core, &p.kind, default_expr.as_ref());
                 new_inits.push(quote! { #ident: #init });
-                let (arg_ty, conv) = input_type_and_conv(&p.kind, &p.ty, ident);
+                let (arg_ty, conv) = input_type_and_conv(&core, &p.kind, &p.ty, ident);
                 optional_methods.push(quote! {
                     #vis fn #ident(mut self, #ident: #arg_ty) -> Self {
                         self.#ident = #conv;
@@ -132,7 +133,7 @@ pub fn expand(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #[allow(non_camel_case_types)]
         #vis struct #name #generics #where_clause {
             #(#struct_fields,)*
-            common: ::reactive_quest_core::CommonProps,
+            common: #core::CommonProps,
         }
 
         #[allow(non_snake_case, non_camel_case_types, clippy::redundant_field_names)]
@@ -140,121 +141,121 @@ pub fn expand(_attr: TokenStream, item: TokenStream) -> TokenStream {
             #vis fn new(#(#new_args),*) -> Self {
                 Self {
                     #(#new_inits,)*
-                    common: ::reactive_quest_core::CommonProps::default(),
+                    common: #core::CommonProps::default(),
                 }
             }
 
             #(#optional_methods)*
 
-            #vis fn width(mut self, v: impl ::reactive_quest_core::IntoProp<::reactive_quest_core::Length>) -> Self {
+            #vis fn width(mut self, v: impl #core::IntoProp<#core::Length>) -> Self {
                 self.common.width = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn height(mut self, v: impl ::reactive_quest_core::IntoProp<::reactive_quest_core::Length>) -> Self {
+            #vis fn height(mut self, v: impl #core::IntoProp<#core::Length>) -> Self {
                 self.common.height = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn min_width(mut self, v: impl ::reactive_quest_core::IntoProp<::reactive_quest_core::Length>) -> Self {
+            #vis fn min_width(mut self, v: impl #core::IntoProp<#core::Length>) -> Self {
                 self.common.min_width = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn max_width(mut self, v: impl ::reactive_quest_core::IntoProp<::reactive_quest_core::Length>) -> Self {
+            #vis fn max_width(mut self, v: impl #core::IntoProp<#core::Length>) -> Self {
                 self.common.max_width = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn min_height(mut self, v: impl ::reactive_quest_core::IntoProp<::reactive_quest_core::Length>) -> Self {
+            #vis fn min_height(mut self, v: impl #core::IntoProp<#core::Length>) -> Self {
                 self.common.min_height = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn max_height(mut self, v: impl ::reactive_quest_core::IntoProp<::reactive_quest_core::Length>) -> Self {
+            #vis fn max_height(mut self, v: impl #core::IntoProp<#core::Length>) -> Self {
                 self.common.max_height = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn margin(mut self, v: impl ::reactive_quest_core::IntoProp<::reactive_quest_core::Edges>) -> Self {
+            #vis fn margin(mut self, v: impl #core::IntoProp<#core::Edges>) -> Self {
                 self.common.margin = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn padding(mut self, v: impl ::reactive_quest_core::IntoProp<::reactive_quest_core::Edges>) -> Self {
+            #vis fn padding(mut self, v: impl #core::IntoProp<#core::Edges>) -> Self {
                 self.common.padding = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn grow(mut self, v: impl ::reactive_quest_core::IntoProp<f32>) -> Self {
+            #vis fn grow(mut self, v: impl #core::IntoProp<f32>) -> Self {
                 self.common.grow = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn shrink(mut self, v: impl ::reactive_quest_core::IntoProp<f32>) -> Self {
+            #vis fn shrink(mut self, v: impl #core::IntoProp<f32>) -> Self {
                 self.common.shrink = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn pin(mut self, v: impl ::reactive_quest_core::IntoProp<::core::option::Option<::reactive_quest_core::Pin>>) -> Self {
+            #vis fn pin(mut self, v: impl #core::IntoProp<::core::option::Option<#core::Pin>>) -> Self {
                 self.common.pin = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn x(mut self, v: impl ::reactive_quest_core::IntoProp<f32>) -> Self {
+            #vis fn x(mut self, v: impl #core::IntoProp<f32>) -> Self {
                 self.common.x = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn y(mut self, v: impl ::reactive_quest_core::IntoProp<f32>) -> Self {
+            #vis fn y(mut self, v: impl #core::IntoProp<f32>) -> Self {
                 self.common.y = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn visible(mut self, v: impl ::reactive_quest_core::IntoProp<bool>) -> Self {
+            #vis fn visible(mut self, v: impl #core::IntoProp<bool>) -> Self {
                 self.common.visible = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn alpha(mut self, v: impl ::reactive_quest_core::IntoProp<f32>) -> Self {
+            #vis fn alpha(mut self, v: impl #core::IntoProp<f32>) -> Self {
                 self.common.alpha = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn scale(mut self, v: impl ::reactive_quest_core::IntoProp<f32>) -> Self {
+            #vis fn scale(mut self, v: impl #core::IntoProp<f32>) -> Self {
                 self.common.scale = ::core::option::Option::Some(v.into_prop());
                 self
             }
-            #vis fn tooltip(mut self, v: impl ::reactive_quest_core::IntoText) -> Self {
+            #vis fn tooltip(mut self, v: impl #core::IntoText) -> Self {
                 self.common.tooltip = ::core::option::Option::Some(v.into_text());
                 self
             }
             #vis fn on_click(mut self, f: impl ::core::ops::FnMut() + 'static) -> Self {
-                self.common.handlers.on_click = ::reactive_quest_core::Callback::from_action(f);
+                self.common.handlers.on_click = #core::Callback::from_action(f);
                 self
             }
             #vis fn on_hover(mut self, f: impl ::core::ops::FnMut(bool) + 'static) -> Self {
-                self.common.handlers.on_hover = ::reactive_quest_core::Callback::from_handler(f);
+                self.common.handlers.on_hover = #core::Callback::from_handler(f);
                 self
             }
             #vis fn on_press(mut self, f: impl ::core::ops::FnMut() + 'static) -> Self {
-                self.common.handlers.on_press = ::reactive_quest_core::Callback::from_action(f);
+                self.common.handlers.on_press = #core::Callback::from_action(f);
                 self
             }
             #vis fn on_release(mut self, f: impl ::core::ops::FnMut() + 'static) -> Self {
-                self.common.handlers.on_release = ::reactive_quest_core::Callback::from_action(f);
+                self.common.handlers.on_release = #core::Callback::from_action(f);
                 self
             }
             #vis fn on_drag(mut self, f: impl ::core::ops::FnMut((f32, f32)) + 'static) -> Self {
-                self.common.handlers.on_drag = ::reactive_quest_core::Callback::from_handler(f);
+                self.common.handlers.on_drag = #core::Callback::from_handler(f);
                 self
             }
             #vis fn on_scroll(mut self, f: impl ::core::ops::FnMut((f32, f32)) + 'static) -> Self {
-                self.common.handlers.on_scroll = ::reactive_quest_core::Callback::from_handler(f);
+                self.common.handlers.on_scroll = #core::Callback::from_handler(f);
                 self
             }
         }
 
         #[allow(non_snake_case, non_camel_case_types)]
-        impl #impl_generics ::reactive_quest_core::View for #name #ty_generics #where_clause {
-            fn mount(self, ctx: &::reactive_quest_core::MountCtx) {
+        impl #impl_generics #core::View for #name #ty_generics #where_clause {
+            fn mount(self, ctx: &#core::MountCtx) {
                 let Self { #(#field_names,)* common } = self;
                 #[allow(non_snake_case)]
-                fn #body_fn #impl_generics (#(#field_names: #field_types),*) -> impl ::reactive_quest_core::View #where_clause {
+                fn #body_fn #impl_generics (#(#field_names: #field_types),*) -> impl #core::View #where_clause {
                     #body
                 }
-                let view = ::reactive_quest_core::__macro::in_component_body(
+                let view = #core::__macro::in_component_body(
                     stringify!(#name),
                     move || #body_fn(#(#field_names),*),
                 );
-                ::reactive_quest_core::__macro::apply_common_to_view(
+                #core::__macro::apply_common_to_view(
                     common,
-                    ::reactive_quest_core::View::into_any(view),
+                    #core::View::into_any(view),
                 )
                 .mount(ctx);
             }
@@ -296,51 +297,51 @@ fn is_unit_type(ty: &Type) -> bool {
 }
 
 fn input_type_and_conv(
+    core: &TokenStream,
     kind: &ParamKind,
     orig_ty: &Type,
     ident: &Ident,
 ) -> (TokenStream, TokenStream) {
     match kind {
         ParamKind::Prop(inner) => (
-            quote! { impl ::reactive_quest_core::IntoProp<#inner> },
-            quote! { ::reactive_quest_core::IntoProp::<#inner>::into_prop(#ident) },
+            quote! { impl #core::IntoProp<#inner> },
+            quote! { #core::IntoProp::<#inner>::into_prop(#ident) },
         ),
-        ParamKind::Text => (
-            quote! { impl ::reactive_quest_core::IntoText },
-            quote! { ::reactive_quest_core::IntoText::into_text(#ident) },
-        ),
+        ParamKind::Text => {
+            (quote! { impl #core::IntoText }, quote! { #core::IntoText::into_text(#ident) })
+        }
         ParamKind::Action => (
             quote! { impl ::core::ops::FnMut() + 'static },
-            quote! { ::reactive_quest_core::Callback::from_action(#ident) },
+            quote! { #core::Callback::from_action(#ident) },
         ),
         ParamKind::Handler(inner) => (
             quote! { impl ::core::ops::FnMut(#inner) + 'static },
-            quote! { ::reactive_quest_core::Callback::from_handler(#ident) },
+            quote! { #core::Callback::from_handler(#ident) },
         ),
         ParamKind::Children => (
-            quote! { impl ::core::convert::Into<::reactive_quest_core::Children> },
+            quote! { impl ::core::convert::Into<#core::Children> },
             quote! { ::core::convert::Into::into(#ident) },
         ),
         ParamKind::Plain => (quote! { #orig_ty }, quote! { #ident }),
     }
 }
 
-fn default_init(kind: &ParamKind, expr: Option<&syn::Expr>) -> TokenStream {
+fn default_init(core: &TokenStream, kind: &ParamKind, expr: Option<&syn::Expr>) -> TokenStream {
     match (kind, expr) {
         (ParamKind::Prop(inner), Some(expr)) => {
-            quote! { ::reactive_quest_core::IntoProp::<#inner>::into_prop(#expr) }
+            quote! { #core::IntoProp::<#inner>::into_prop(#expr) }
         }
         (ParamKind::Text, Some(expr)) => {
-            quote! { ::reactive_quest_core::IntoText::into_text(#expr) }
+            quote! { #core::IntoText::into_text(#expr) }
         }
         (ParamKind::Action, Some(expr)) => {
-            quote! { ::reactive_quest_core::IntoAction::into_action(#expr) }
+            quote! { #core::IntoAction::into_action(#expr) }
         }
         (ParamKind::Handler(inner), Some(expr)) => {
-            quote! { ::reactive_quest_core::IntoHandler::<#inner>::into_handler(#expr) }
+            quote! { #core::IntoHandler::<#inner>::into_handler(#expr) }
         }
-        (ParamKind::Action, None) => quote! { ::reactive_quest_core::Callback::default() },
-        (ParamKind::Handler(_), None) => quote! { ::reactive_quest_core::Callback::default() },
+        (ParamKind::Action, None) => quote! { #core::Callback::default() },
+        (ParamKind::Handler(_), None) => quote! { #core::Callback::default() },
         (_, Some(expr)) => quote! { #expr },
         (_, None) => quote! { ::core::default::Default::default() },
     }

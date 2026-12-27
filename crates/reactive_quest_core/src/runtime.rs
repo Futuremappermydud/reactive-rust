@@ -135,14 +135,25 @@ pub fn claim_thread() {
 /// This thread's table, made on first use.
 #[track_caller]
 pub(crate) fn rt() -> &'static Runtime {
+    // `const`-initialized and `Copy` (no destructor) so Android uses native ELF TLS instead of
+    // consuming one of bionic's 128 `pthread_key_t` slots.
     thread_local! {
         // Never freed, because a value that's dropped when the thread ends may still use signals.
-        static RT: Option<&'static Runtime> = CLAIMED
-            .get()
-            .is_none_or(|&claimed| claimed == current().id())
-            .then(|| &*Box::leak(Box::new(Runtime::new())));
+        static RT: Cell<Option<Option<&'static Runtime>>> = const { Cell::new(None) };
     }
-    let Some(rt) = RT.with(|rt| *rt) else {
+    let cached = RT.with(|cell| {
+        if let Some(slot) = cell.get() {
+            slot
+        } else {
+            let slot = CLAIMED
+                .get()
+                .is_none_or(|&claimed| claimed == current().id())
+                .then(|| &*Box::leak(Box::new(Runtime::new())));
+            cell.set(Some(slot));
+            slot
+        }
+    });
+    let Some(rt) = cached else {
         panic!(
             "signals only work on the main thread. Call `.remote()` there, and use what it returns \
              on this thread"

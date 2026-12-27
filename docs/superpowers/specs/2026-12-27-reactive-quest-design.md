@@ -981,9 +981,11 @@ Milestones 2 to 4 need no headset and don't depend on how milestone 1 turns out,
 **Build:** the Unity side of the basic elements from milestone 3, plus pointer input.
 
 **Done when:**
-- The counter from section 2.1 runs in the headset, from the same source file that passes the desktop test in section 2.14.
-- The final name is chosen, because renaming gets harder once people use it. Publishing `0.1.0` of the core and macros claims it on crates.io.
-- ReactiveUI's authors know about the port, and the maintainers of dependencies without a license have been asked for one (both under milestone 12). Their answers may take a while, so ask early.
+- [x] The counter from section 2.1 runs in the headset, from the same source file that passes the desktop test in section 2.14 (`examples/counter/src/lib.rs`, verified live on Beat Saber `1.47.0_38915` on Steam Frame / Lepton 14: `"0"` → `"1"` → `"2"` → `"3"` with centered `160×80` layout, Back button, and state preserved across close/reopen).
+- [ ] The final name is chosen, because renaming gets harder once people use it. Publishing `0.1.0` of the core and macros claims it on crates.io.
+- [ ] ReactiveUI's authors know about the port, and the maintainers of dependencies without a license have been asked for one (both under milestone 12). Their answers may take a while, so ask early.
+
+**Status:** code and headset verification done; crates.io publish and maintainer outreach remain human actions. Plan: [milestone 5](../plans/2026-12-27-first-ui.md).
 
 ### 6. Screens and staying alive
 

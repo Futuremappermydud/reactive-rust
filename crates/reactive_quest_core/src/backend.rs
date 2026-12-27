@@ -214,6 +214,14 @@ impl<B: Backend> BackendHost<B> {
         self.meta.get(id).map_or(&[], |m| &m.children)
     }
 
+    pub fn parent_of(&self, id: NodeId) -> Option<NodeId> {
+        self.meta.get(id).and_then(|m| m.parent)
+    }
+
+    pub fn node_kind(&self, id: NodeId) -> Option<NodeKind> {
+        self.meta.get(id).map(|m| m.kind)
+    }
+
     /// The roots that Taffy actually re-laid out during the most recent [`layout`](Host::layout)
     /// call (empty if nothing was dirty).
     pub fn last_layout_roots(&self) -> &[NodeId] {

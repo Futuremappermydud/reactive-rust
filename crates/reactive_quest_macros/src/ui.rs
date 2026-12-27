@@ -341,25 +341,27 @@ fn parse_for(input: ParseStream) -> syn::Result<ForNode> {
 }
 
 fn lower_nodes(nodes: &[UiNode], clones: &HashSet<String>) -> TokenStream {
+    let core = crate::core_crate();
     match nodes.len() {
         0 => quote! { () },
         1 => lower_node(&nodes[0], clones),
         _ => {
             let items = nodes.iter().map(|n| {
                 let lowered = lower_node(n, clones);
-                quote! { ::reactive_quest_core::View::into_any(#lowered) }
+                quote! { #core::View::into_any(#lowered) }
             });
-            quote! { ::reactive_quest_core::Children::new(::std::vec![#(#items),*]) }
+            quote! { #core::Children::new(::std::vec![#(#items),*]) }
         }
     }
 }
 
 fn lower_node(node: &UiNode, clones: &HashSet<String>) -> TokenStream {
+    let core = crate::core_crate();
     match node {
         UiNode::Element(elem) => lower_element(elem, clones),
         UiNode::Text(lit) => {
             let arg = lower_string_lit(lit, clones);
-            quote! { ::reactive_quest_core::Label::new(#arg) }
+            quote! { #core::Label::new(#arg) }
         }
         UiNode::If(node) => lower_if(node, clones),
         UiNode::IfLet(node) => lower_if_let(node, clones),
@@ -399,13 +401,12 @@ fn lower_element(elem: &ElementNode, clones: &HashSet<String>) -> TokenStream {
     }
 
     if let Some(children) = &elem.children {
+        let core = crate::core_crate();
         let items = children.iter().map(|child| {
             let lowered = lower_node(child, clones);
-            quote! { ::reactive_quest_core::View::into_any(#lowered) }
+            quote! { #core::View::into_any(#lowered) }
         });
-        chained.push(
-            quote! { .children(::reactive_quest_core::Children::new(::std::vec![#(#items),*])) },
-        );
+        chained.push(quote! { .children(#core::Children::new(::std::vec![#(#items),*])) });
     }
 
     quote! { #path::new(#(#positional),*) #(#chained)* }
@@ -428,20 +429,21 @@ fn lower_if(node: &IfNode, clones: &HashSet<String>) -> TokenStream {
     pick_chain.extend(quote! { else { #fallback_idx } });
     let pick_closure = wrap_with_clones(quote! { move || { #pick_chain } }, &cond_idents, clones);
 
+    let core = crate::core_crate();
     let mut match_arms = Vec::new();
     let mut body_idents = HashSet::new();
     for (i, (_, body)) in node.branches.iter().enumerate() {
         let lowered = lower_nodes(body, clones);
         collect_free_idents_in_tokens(&lowered, &mut body_idents);
-        match_arms.push(quote! { #i => ::reactive_quest_core::View::into_any(#lowered) });
+        match_arms.push(quote! { #i => #core::View::into_any(#lowered) });
     }
     let else_view = match &node.else_branch {
         Some(body) => {
             let lowered = lower_nodes(body, clones);
             collect_free_idents_in_tokens(&lowered, &mut body_idents);
-            quote! { ::reactive_quest_core::View::into_any(#lowered) }
+            quote! { #core::View::into_any(#lowered) }
         }
-        None => quote! { ::reactive_quest_core::View::into_any(()) },
+        None => quote! { #core::View::into_any(()) },
     };
     let build_closure = wrap_with_clones(
         quote! {
@@ -454,7 +456,7 @@ fn lower_if(node: &IfNode, clones: &HashSet<String>) -> TokenStream {
         clones,
     );
 
-    quote! { ::reactive_quest_core::__macro::dynamic_branch(#pick_closure, #build_closure) }
+    quote! { #core::__macro::dynamic_branch(#pick_closure, #build_closure) }
 }
 
 fn lower_if_let(node: &IfLetNode, clones: &HashSet<String>) -> TokenStream {
@@ -482,18 +484,19 @@ fn lower_if_let(node: &IfLetNode, clones: &HashSet<String>) -> TokenStream {
         body_idents.remove(b);
     }
 
+    let core = crate::core_crate();
     let render_closure = wrap_with_clones(
         quote! {
             move |__rq_val| match __rq_val {
-                #pat => ::reactive_quest_core::View::into_any(#then_lowered),
-                _ => ::reactive_quest_core::View::into_any(#else_lowered),
+                #pat => #core::View::into_any(#then_lowered),
+                _ => #core::View::into_any(#else_lowered),
             }
         },
         &body_idents,
         clones,
     );
 
-    quote! { ::reactive_quest_core::__macro::dynamic_value(#eval_closure, #render_closure) }
+    quote! { #core::__macro::dynamic_value(#eval_closure, #render_closure) }
 }
 
 fn lower_match(node: &MatchNode, clones: &HashSet<String>) -> TokenStream {
@@ -502,6 +505,7 @@ fn lower_match(node: &MatchNode, clones: &HashSet<String>) -> TokenStream {
     let eval_idents = collect_free_idents_in_expr(&expr);
     let eval_closure = wrap_with_clones(quote! { move || { #expr } }, &eval_idents, clones);
 
+    let core = crate::core_crate();
     let mut arms_tokens = Vec::new();
     let mut outer_idents = HashSet::new();
     for (pat, guard, body) in &node.arms {
@@ -523,7 +527,7 @@ fn lower_match(node: &MatchNode, clones: &HashSet<String>) -> TokenStream {
 
         let guard_tok = guard.as_ref().map(|g| quote! { if #g });
         arms_tokens.push(quote! {
-            #pat #guard_tok => ::reactive_quest_core::View::into_any(#lowered)
+            #pat #guard_tok => #core::View::into_any(#lowered)
         });
     }
 
@@ -537,7 +541,7 @@ fn lower_match(node: &MatchNode, clones: &HashSet<String>) -> TokenStream {
         clones,
     );
 
-    quote! { ::reactive_quest_core::__macro::dynamic_value(#eval_closure, #render_closure) }
+    quote! { #core::__macro::dynamic_value(#eval_closure, #render_closure) }
 }
 
 fn lower_for(node: &ForNode, clones: &HashSet<String>) -> TokenStream {
@@ -559,15 +563,16 @@ fn lower_for(node: &ForNode, clones: &HashSet<String>) -> TokenStream {
         body_idents.remove(b);
     }
 
+    let core = crate::core_crate();
     let render_closure = wrap_with_clones(
         quote! {
-            move |#pat| ::reactive_quest_core::View::into_any(#body_lowered)
+            move |#pat| #core::View::into_any(#body_lowered)
         },
         &body_idents,
         clones,
     );
 
-    quote! { ::reactive_quest_core::__macro::dynamic_for(#iter_closure, #render_closure) }
+    quote! { #core::__macro::dynamic_for(#iter_closure, #render_closure) }
 }
 
 fn lower_prop_expr(expr: &Expr, is_handler: bool, clones: &HashSet<String>) -> TokenStream {
@@ -810,8 +815,9 @@ impl VisitMut for UiExprRewriter {
                 let helper_ident = Ident::new(helper_name, bin.op.span());
                 let ident_span = ident.span();
                 let lhs_ref = quote_spanned! { ident_span => &#ident };
+                let core = crate::core_crate();
                 let call = quote_spanned! { bin.span() =>
-                    ::reactive_quest_core::__macro::#helper_ident(#lhs_ref, #rhs)
+                    #core::__macro::#helper_ident(#lhs_ref, #rhs)
                 };
                 if let Ok(parsed) = syn::parse2::<Expr>(call) {
                     *expr = parsed;

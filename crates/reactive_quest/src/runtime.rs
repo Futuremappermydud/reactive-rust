@@ -1,0 +1,383 @@
+//! Runtime initialization, mounted root registry, frame hook (`SendPreWillRenderCanvases`),
+//! and pointer event dispatch.
+
+use crate::{
+    input, screen,
+    unity::{UnityBackend, UnityNode, UnityNodeKey},
+};
+use bs_cordl::UnityEngine::{GameObject, RectTransform, Transform};
+use quest_hook::{
+    hook,
+    libil2cpp::{Gc, GcTracked, SafePtr},
+};
+use reactive_quest_core::{
+    AnyView, Length, MountCtx, Scope, Size, View,
+    backend::{BackendHost, Host, NodeId, SharedHost},
+    claim_thread, frame,
+};
+use std::{
+    cell::{RefCell, UnsafeCell},
+    collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+};
+use tracing::{error, info, warn};
+
+pub type Game<T = ()> = quest_hook::libil2cpp::Result<T>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RootId(u64);
+
+struct MountedRoot {
+    host: Rc<RefCell<BackendHost<UnityBackend>>>,
+    root_go: SafePtr<GameObject>,
+    root_rect: SafePtr<RectTransform>,
+    scope: Option<Scope>,
+    active: bool,
+}
+
+unsafe extern "C" {
+    fn pthread_self() -> usize;
+}
+
+static MAIN_PTHREAD: AtomicUsize = AtomicUsize::new(0);
+
+fn mark_main_pthread() {
+    let tid = unsafe { pthread_self() };
+    if let Err(other) = MAIN_PTHREAD.compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire) {
+        assert_eq!(other, tid, "reactive_quest used from a non-main thread");
+    }
+}
+
+fn assert_main_pthread() {
+    let tid = unsafe { pthread_self() };
+    let main = MAIN_PTHREAD.load(Ordering::Acquire);
+    if main == 0 {
+        mark_main_pthread();
+    } else {
+        assert_eq!(main, tid, "reactive_quest used from a non-main thread");
+    }
+}
+
+/// Main-thread-only static storage that uses zero Android `pthread_key_t` TLS slots (Android
+/// bionic caps the whole process at 128 keys, which heavily modded Beat Saber can exhaust).
+pub struct MainThread<T> {
+    cell: UnsafeCell<Option<RefCell<T>>>,
+}
+
+// SAFETY: Every access checks `assert_main_pthread()`, restricting access strictly to Unity's main
+// thread, and `RefCell` enforces Rust's aliasing rules at runtime.
+unsafe impl<T> Sync for MainThread<T> {}
+
+impl<T: Default> MainThread<T> {
+    pub const fn new() -> Self {
+        MainThread { cell: UnsafeCell::new(None) }
+    }
+
+    fn get_cell(&self) -> &RefCell<T> {
+        assert_main_pthread();
+        // SAFETY: Single-threaded on the main thread; the write happens once before any shared
+        // `&RefCell<T>` is handed out.
+        unsafe {
+            if (*self.cell.get()).is_none() {
+                *self.cell.get() = Some(RefCell::new(T::default()));
+            }
+            (*self.cell.get()).as_ref().unwrap_unchecked()
+        }
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        f(&self.get_cell().borrow())
+    }
+
+    pub fn with_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        f(&mut self.get_cell().borrow_mut())
+    }
+}
+
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+static ROOTS: MainThread<HashMap<RootId, MountedRoot>> = MainThread::new();
+
+/// Initializes Android logcat tracing for the mod. Call from `setup`.
+pub fn setup_log(tag: &str) {
+    quest_hook::setup_log(tag);
+}
+
+/// Initializes `reactive_quest`: claims the Unity main thread and installs the frame, back-button,
+/// and pointer-input hooks. Safe to call more than once.
+pub fn init() {
+    if INITIALIZED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if !cfg!(panic = "unwind") {
+        warn!(
+            "reactive_quest: built without `panic = \"unwind\"`; panics in UI code will end the \
+             game instead of being caught"
+        );
+    }
+    mark_main_pthread();
+    claim_thread();
+    match canvas_frame.install() {
+        Ok(_) => info!("reactive_quest: hook Canvas.SendPreWillRenderCanvases installed"),
+        Err(e) => error!("reactive_quest: hook Canvas.SendPreWillRenderCanvases failed: {e}"),
+    }
+    screen::install();
+    input::install();
+    info!("reactive_quest: initialized");
+}
+
+/// Runs our own code inside a hook or callback. Logs panics and game errors instead of letting
+/// them cross an FFI boundary.
+pub fn guard(what: &str, f: impl FnOnce() -> Game) {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => error!("reactive_quest ({what}): game error: {e:?}"),
+        Err(_) => error!("reactive_quest ({what}): panicked"),
+    }
+}
+
+/// Mounts `view` into an existing Unity `GameObject` / `RectTransform` and registers it with the
+/// frame loop.
+pub fn mount_root(
+    root_go: SafePtr<GameObject>,
+    root_rect: SafePtr<RectTransform>,
+    view: AnyView,
+) -> Game<RootId> {
+    let id = RootId(NEXT_ROOT.fetch_add(1, Ordering::Relaxed));
+
+    let root_tf: Gc<Transform> = root_rect.as_gc().cast().expect("RectTransform is a Transform");
+    let backend = UnityBackend::new(id, root_tf.into_safe_ptr());
+    let root_node = UnityNode::from_root(root_go.clone(), root_rect.clone());
+    let host = Rc::new(RefCell::new(BackendHost::new(backend, root_node)));
+    let shared: SharedHost = host.clone();
+    let ctx = MountCtx::root(shared);
+
+    let (scope, ()) = Scope::new(|| view.mount(&ctx));
+    // Like ReactiveUI's root ViewController attachment, let a single unsized root view fill the
+    // screen so `align: Center, justify: Center` centers it within the ViewController.
+    let single_root_child = {
+        let h = host.borrow();
+        let children = h.children_of(h.root());
+        (children.len() == 1).then(|| children[0])
+    };
+    if let Some(child) = single_root_child {
+        host.borrow_mut().set_layout(
+            child,
+            Box::new(|l| {
+                if l.width == Length::Auto {
+                    l.width = Length::Pct(100.0);
+                }
+                if l.height == Length::Auto {
+                    l.height = Length::Pct(100.0);
+                }
+            }),
+        );
+    }
+    let viewport = rect_size(&root_rect);
+    host.borrow_mut().layout(viewport);
+
+    ROOTS.with_mut(|roots| {
+        roots
+            .insert(id, MountedRoot { host, root_go, root_rect, scope: Some(scope), active: true });
+    });
+    Ok(id)
+}
+
+pub fn set_root_active(id: RootId, active: bool) {
+    ROOTS.with_mut(|roots| {
+        if let Some(root) = roots.get_mut(&id) {
+            root.active = active;
+        }
+    });
+}
+
+pub fn unmount_root(id: RootId) {
+    let removed = ROOTS.with_mut(|roots| roots.remove(&id));
+    if let Some(mut root) = removed
+        && let Some(scope) = root.scope.take()
+    {
+        scope.dispose();
+    }
+}
+
+pub fn is_root_alive(id: RootId) -> bool {
+    ROOTS.with(|roots| roots.get(&id).is_some_and(|r| r.root_go.is_awake()))
+}
+
+fn rect_size(rect: &SafePtr<RectTransform>) -> Size {
+    if !rect.is_awake() {
+        return Size::new(140.0, 80.0);
+    }
+    match rect.as_gc().get_rect() {
+        Ok(r) if r.m_Width > 0.0 && r.m_Height > 0.0 => Size::new(r.m_Width, r.m_Height),
+        _ => Size::new(140.0, 80.0),
+    }
+}
+
+#[hook("UnityEngine", "Canvas", "SendPreWillRenderCanvases")]
+fn canvas_frame() {
+    guard("frame", step_frame);
+    canvas_frame.original();
+}
+
+fn step_frame() -> Game {
+    // 1. Prune any roots whose Unity GameObject was destroyed (e.g. soft restart).
+    let dead: Vec<RootId> = ROOTS.with(|roots| {
+        roots.iter().filter_map(|(&id, root)| (!root.root_go.is_awake()).then_some(id)).collect()
+    });
+    for id in dead {
+        unmount_root(id);
+    }
+
+    // 2. Deliver reactive updates.
+    let report = frame();
+    for p in &report.panics {
+        error!("reactive_quest: panic from {}: {}", p.made_at, p.message);
+    }
+    if report.cut_off {
+        error!(
+            "reactive_quest: frame cut off after {} rounds / {} deliveries; unsettled: {:?}",
+            report.rounds, report.deliveries, report.unsettled
+        );
+    }
+
+    // 3. Recompute layout for active roots whose tree or size changed.
+    let active_roots: Vec<(Rc<RefCell<BackendHost<UnityBackend>>>, SafePtr<RectTransform>)> = ROOTS
+        .with(|roots| {
+            roots
+                .values()
+                .filter(|r| r.active && r.root_go.is_awake())
+                .map(|r| (r.host.clone(), r.root_rect.clone()))
+                .collect()
+        });
+    for (host, rect) in active_roots {
+        let viewport = rect_size(&rect);
+        host.borrow_mut().layout(viewport);
+    }
+    Ok(())
+}
+
+// --- Pointer event dispatch helpers ---
+
+fn find_node(host: &BackendHost<UnityBackend>, cur: NodeId, key: UnityNodeKey) -> Option<NodeId> {
+    if host.backend_node(cur).is_some_and(|n| n.key == key) {
+        return Some(cur);
+    }
+    for &child in host.children_of(cur) {
+        if let Some(found) = find_node(host, child, key) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn with_root_host<R>(
+    root_id: RootId,
+    f: impl FnOnce(&BackendHost<UnityBackend>) -> R,
+) -> Option<R> {
+    let host = ROOTS.with(|roots| roots.get(&root_id).map(|r| r.host.clone()))?;
+    let borrowed = host.borrow();
+    Some(f(&borrowed))
+}
+
+pub fn dispatch_hover(root_id: RootId, key: UnityNodeKey, inside: bool) {
+    let action = with_root_host(root_id, |host| {
+        let id = find_node(host, host.root(), key)?;
+        if let Some(node) = host.backend_node(id) {
+            let pressed = node.inner.borrow().pressed && inside;
+            node.set_visual_state(inside, pressed);
+        }
+        let h = host.handlers(id)?;
+        h.on_hover.is_some().then_some(h.on_hover)
+    })
+    .flatten();
+    if let Some(cb) = action {
+        cb.call(inside);
+    }
+}
+
+pub fn dispatch_press(root_id: RootId, key: UnityNodeKey) {
+    let action = with_root_host(root_id, |host| {
+        let id = find_node(host, host.root(), key)?;
+        if let Some(node) = host.backend_node(id) {
+            let hovered = node.inner.borrow().hovered;
+            node.set_visual_state(hovered, true);
+        }
+        let h = host.handlers(id)?;
+        h.on_press.is_some().then_some(h.on_press)
+    })
+    .flatten();
+    if let Some(cb) = action {
+        cb.call(());
+    }
+}
+
+pub fn dispatch_release(root_id: RootId, key: UnityNodeKey) {
+    let action = with_root_host(root_id, |host| {
+        let id = find_node(host, host.root(), key)?;
+        if let Some(node) = host.backend_node(id) {
+            let hovered = node.inner.borrow().hovered;
+            node.set_visual_state(hovered, false);
+        }
+        let h = host.handlers(id)?;
+        h.on_release.is_some().then_some(h.on_release)
+    })
+    .flatten();
+    if let Some(cb) = action {
+        cb.call(());
+    }
+}
+
+pub fn dispatch_click(root_id: RootId, key: UnityNodeKey) {
+    // Bubble up ancestors to the nearest node with an `on_click` handler.
+    let action = with_root_host(root_id, |host| {
+        let mut cur = find_node(host, host.root(), key);
+        while let Some(id) = cur {
+            if let Some(h) = host.handlers(id)
+                && h.on_click.is_some()
+            {
+                return Some(h.on_click);
+            }
+            cur = host.parent_of(id);
+        }
+        None
+    })
+    .flatten();
+    if let Some(cb) = action {
+        cb.call(());
+    }
+}
+
+pub fn dispatch_drag(root_id: RootId, key: UnityNodeKey, delta: (f32, f32)) {
+    let action = with_root_host(root_id, |host| {
+        let id = find_node(host, host.root(), key)?;
+        let h = host.handlers(id)?;
+        h.on_drag.is_some().then_some(h.on_drag)
+    })
+    .flatten();
+    if let Some(cb) = action {
+        cb.call(delta);
+    }
+}
+
+pub fn dispatch_scroll(root_id: RootId, key: UnityNodeKey, delta: (f32, f32)) {
+    // Bubble unhandled scroll events up our tree (section 5.7 step 5).
+    let action = with_root_host(root_id, |host| {
+        let mut cur = find_node(host, host.root(), key);
+        while let Some(id) = cur {
+            if let Some(h) = host.handlers(id)
+                && h.on_scroll.is_some()
+            {
+                return Some(h.on_scroll);
+            }
+            cur = host.parent_of(id);
+        }
+        None
+    })
+    .flatten();
+    if let Some(cb) = action {
+        cb.call(delta);
+    }
+}

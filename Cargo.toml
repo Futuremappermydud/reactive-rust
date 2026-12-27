@@ -1,4 +1,7 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "examples/*"]
 exclude = ["spikes"]
 resolver = "3"
+
+[profile.release]
+panic = "unwind"
