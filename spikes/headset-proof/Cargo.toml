@@ -16,7 +16,7 @@ git = "https://github.com/QuestPackageManager/bs-cordl-rust.git"
 tag = "v4700.3.0"
 features = [
     "derive_Clone",
-    "HMUI+CurvedTextMeshPro", "HMUI+FlowCoordinator", "HMUI+ImageView", "HMUI+ViewController",
+    "HMUI+CurvedTextMeshPro", "HMUI+FlowCoordinator", "HMUI+ImageView", "HMUI+ScreenSystem", "HMUI+ViewController",
     "MenuTransitionsHelper", "TMPro+TMP_FontAsset", "TMPro+TMP_Text",
     "UnityEngine+Canvas", "UnityEngine+Color", "UnityEngine+Component", "UnityEngine+GameObject", "UnityEngine+Material",
     "UnityEngine+Object", "UnityEngine+RectTransform", "UnityEngine+Resources", "UnityEngine+Time", "UnityEngine+Transform",

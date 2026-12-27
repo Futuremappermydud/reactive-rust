@@ -151,8 +151,13 @@ pub fn open() -> Game {
     let shown_by = Some(flow.into_safe_ptr());
     VIEW.with_borrow_mut(|view| view.as_mut().expect("just set").shown_by = shown_by);
     // BSML's hook clears the title and hides the back button while presenting, so these come after.
+    // `set_showBackButton` only sets the backing field; `_screenSystem.SetBackButton` shows the
+    // button immediately.
     flow.SetTitle(Il2CppString::new("Reactive proof"), Animation::In)?;
     flow.set_showBackButton(true)?;
+    if !flow._screenSystem.is_null() {
+        flow._screenSystem.SetBackButton(true, true)?;
+    }
     Ok(())
 }
 
@@ -163,11 +168,12 @@ pub fn close() -> Game {
         return Ok(());
     };
     let mut screen = view.screen.as_gc();
-    if flow.as_gc().get_isInTransition()? || screen.get_isInTransition()? {
+    let mut flow = flow.as_gc();
+    if flow.get_isInTransition()? || screen.get_isInTransition()? {
         return Ok(());
     }
-    flow.as_gc()
-        .DismissViewController(screen, Direction::Horizontal, Gc::null(), false)?;
+    flow.set_showBackButton(false)?;
+    flow.DismissViewController(screen, Direction::Horizontal, Gc::null(), false)?;
     VIEW.with_borrow_mut(|view| view.as_mut().expect("still there").shown_by = None);
     Ok(())
 }

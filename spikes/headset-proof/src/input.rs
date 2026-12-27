@@ -26,15 +26,16 @@ pub fn install() {
 // Way 1: hook `Execute`, which every event goes through.
 #[hook("UnityEngine.EventSystems", "EventTrigger", "Execute")]
 fn execute(this: &mut EventTrigger, id: EventTriggerType, event: Gc<BaseEventData>) {
-    if view::owns(this) {
-        let what = name(&id);
+    if view::owns(this)
+        && let Some(what) = name(&id)
+    {
         guard("execute", || log("execute", &EXEC_DRAG, what, this, event))
     }
     execute.original(this, id, event)
 }
 
-fn name(id: &EventTriggerType) -> &'static str {
-    match id {
+fn name(id: &EventTriggerType) -> Option<&'static str> {
+    Some(match id {
         EventTriggerType::PointerEnter => "OnPointerEnter",
         EventTriggerType::PointerExit => "OnPointerExit",
         EventTriggerType::PointerDown => "OnPointerDown",
@@ -46,8 +47,8 @@ fn name(id: &EventTriggerType) -> &'static str {
         EventTriggerType::EndDrag => "OnEndDrag",
         EventTriggerType::Drop => "OnDrop",
         EventTriggerType::Scroll => "OnScroll",
-        _ => "other",
-    }
+        _ => return None,
+    })
 }
 
 // Way 2: replace the matching entries in the class's method table (both interface slots and the
@@ -157,9 +158,15 @@ fn log(
             );
         }
     }
+    if event.is_null() {
+        return Ok(());
+    }
     let Ok(mut event) = event.cast::<PointerEventData>() else {
         return Ok(());
     };
+    if event.is_null() {
+        return Ok(());
+    }
     let hit = event.get_pointerCurrentRaycast()?;
     let (screen, world) = (hit.screenPosition, hit.worldPosition);
     let local = this
