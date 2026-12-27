@@ -1,0 +1,148 @@
+use crate::{Game, bsml, guard, installed};
+use bs_cordl::{
+    GlobalNamespace::MenuTransitionsHelper,
+    HMUI::{
+        CurvedTextMeshPro, FlowCoordinator, ImageView, ViewController,
+        ViewController_AnimationDirection as Direction, ViewController_AnimationType as Animation,
+    },
+    System,
+    UnityEngine::{Color, GameObject, Resources, Transform, Vector2},
+};
+use quest_hook::{
+    hook,
+    libil2cpp::{Gc, GcTracked, Il2CppString, RefType, SafePtr, Type},
+};
+use std::{
+    cell::{Cell, RefCell},
+    ptr,
+};
+use tracing::info;
+
+#[derive(Clone)]
+pub struct View {
+    pub screen: SafePtr<ViewController>,
+    /// The coordinator it's open on.
+    shown_by: Option<SafePtr<FlowCoordinator>>,
+}
+thread_local! {
+    static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
+    /// How many changes are left, and when the next one is due.
+    static ROUNDS: Cell<(u32, f32)> = const { Cell::new((0, 0.0)) };
+}
+
+pub fn install() {
+    installed("HandleScreenSystemBackButtonWasPressed", back_button.install());
+}
+
+/// The view, unless it was never built or the game destroyed it.
+pub fn current() -> Option<View> {
+    VIEW.with_borrow(|view| view.clone()).filter(|view| view.screen.is_awake())
+}
+
+pub fn cs_type<T: Type>() -> Gc<System::Type> {
+    Gc::from(ptr::from_ref(T::class().ty().reflection_object()).cast_mut().cast::<System::Type>())
+}
+
+pub fn add<T: RefType>(mut object: Gc<GameObject>) -> Game<Gc<T>> {
+    Ok(object.AddComponent_Type0(cs_type::<T>())?.cast().unwrap())
+}
+
+pub fn label(parent: Gc<Transform>, text: &str) -> Game<Gc<CurvedTextMeshPro>> {
+    let mut object = GameObject::New_Il2CppString0(Il2CppString::new("ProofLabel"))?;
+    // Inactive until it has a font, because a label without one logs warnings.
+    object.SetActive(false)?;
+    let mut label = add::<CurvedTextMeshPro>(object)?;
+    label.set_font(bsml::font())?;
+    label.set_fontSharedMaterial(bsml::font_material())?;
+    label.get_rectTransform()?.SetParent__cordl_bool1(parent, false)?;
+    label.set_text(Il2CppString::new(text))?;
+    label.set_fontSize(4.0)?;
+    label.get_rectTransform()?.set_sizeDelta(Vector2 { x: 60.0, y: 8.0 })?;
+    object.SetActive(true)?;
+    Ok(label)
+}
+
+fn build() -> Game<View> {
+    let mut screen = bsml::view_controller();
+    let parent = screen.get_transform()?;
+    let mut label = label(parent, "Reactive proof")?;
+    label.get_rectTransform()?.set_anchoredPosition(Vector2 { x: 0.0, y: 25.0 })?;
+    let object = GameObject::New_Il2CppString0(Il2CppString::new("ProofBox"))?;
+    let mut image = add::<ImageView>(object)?;
+    image.get_rectTransform()?.SetParent__cordl_bool1(parent, false)?;
+    image.get_rectTransform()?.set_sizeDelta(Vector2 { x: 40.0, y: 20.0 })?;
+    image.set_material(bsml::no_glow_material())?;
+    image.set_color(Color { r: 0.2, g: 0.5, b: 1.0, a: 1.0 })?;
+    info!("view built");
+    Ok(View { screen: screen.into_safe_ptr(), shown_by: None })
+}
+
+/// Does nothing if it's already open.
+pub fn open() -> Game {
+    let view = match current() {
+        Some(view) => view,
+        None => build()?,
+    };
+    let screen = view.screen.as_gc();
+    let shown = view.shown_by.as_ref().is_some_and(|flow| flow.is_awake());
+    VIEW.set(Some(view));
+    if shown {
+        return Ok(());
+    }
+    let mut flow = bsml::main_flow_coordinator().YoungestChildFlowCoordinatorOrSelf()?;
+    flow.PresentViewController(screen, Gc::null(), Direction::Horizontal, false)?;
+    // Only now, so that a failed attempt can be repeated.
+    let shown_by = Some(flow.into_safe_ptr());
+    VIEW.with_borrow_mut(|view| view.as_mut().expect("just set").shown_by = shown_by);
+    // BSML's hook clears the title and hides the back button while presenting, so these come after.
+    flow.SetTitle(Il2CppString::new("Reactive proof"), Animation::In)?;
+    flow.set_showBackButton(true)?;
+    Ok(())
+}
+
+/// Does nothing if it isn't open.
+pub fn close() -> Game {
+    let Some(view) = current() else { return Ok(()) };
+    let Some(flow) = view.shown_by.filter(|flow| flow.is_awake()) else { return Ok(()) };
+    let screen = view.screen.as_gc();
+    flow.as_gc().DismissViewController(screen, Direction::Horizontal, Gc::null(), false)?;
+    VIEW.with_borrow_mut(|view| view.as_mut().expect("still there").shown_by = None);
+    Ok(())
+}
+
+#[hook("HMUI", "FlowCoordinator", "HandleScreenSystemBackButtonWasPressed")]
+fn back_button(this: &mut FlowCoordinator) {
+    let shown_by = current().and_then(|view| view.shown_by);
+    if shown_by.is_some_and(|flow| ptr::eq(flow.as_gc().get_pointer(), this)) {
+        guard("back button", close)
+    } else {
+        back_button.original(this)
+    }
+}
+
+/// Opens and closes the view 20 times, one change per second.
+pub fn start_rounds() -> Game {
+    ROUNDS.set((40, 0.0));
+    Ok(())
+}
+
+pub fn tick(now: f32) -> Game {
+    let (left, next) = ROUNDS.get();
+    if left == 0 || now < next {
+        return Ok(());
+    }
+    ROUNDS.set((left - 1, now + 1.0));
+    if left % 2 == 0 {
+        return open();
+    }
+    close()?;
+    info!("round {} of 20: opened and closed", 20 - left / 2);
+    Ok(())
+}
+
+pub fn restart_game() -> Game {
+    let found = Resources::FindObjectsOfTypeAll_Type0(cs_type::<MenuTransitionsHelper>())?;
+    let mut helper = found.as_slice()[0].cast::<MenuTransitionsHelper>().unwrap();
+    helper.RestartGame(Gc::null())?;
+    Ok(())
+}

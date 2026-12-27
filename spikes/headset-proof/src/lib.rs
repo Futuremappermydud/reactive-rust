@@ -1,4 +1,9 @@
+#![feature(raw_dylib_elf)]
+#![allow(incomplete_features)]
+
+mod bsml;
 mod frames;
+mod view;
 
 use quest_hook::HookInstallError;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -22,6 +27,11 @@ extern "C" fn setup(info: &mut scotland2_rs::scotland2_raw::CModInfo) {
 extern "C" fn late_load() {
     guard("late_load", || {
         frames::install();
+        view::install();
+        bsml::menu_button("Proof: open", "Opens the test view", view::open);
+        bsml::menu_button("Proof: 20 rounds", "Opens and closes it 20 times", view::start_rounds);
+        bsml::menu_button("Proof: restart", "Restarts the menu", view::restart_game);
+        bsml::menu_button("Proof: panic", "The game has to survive this", || panic!("on purpose"));
         info!("loaded");
         Ok(())
     });

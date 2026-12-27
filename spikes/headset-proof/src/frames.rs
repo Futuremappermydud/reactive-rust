@@ -1,4 +1,4 @@
-use crate::{Game, guard, installed};
+use crate::{Game, guard, installed, view};
 use bs_cordl::UnityEngine::{SceneManagement::SceneManager, Time};
 use quest_hook::hook;
 use std::{
@@ -55,5 +55,5 @@ fn step() -> Game {
         c = Count { last_frame: frame, next_log: now + 5.0, ..Count::default() };
     }
     COUNT.set(c);
-    Ok(())
+    view::tick(now)
 }
