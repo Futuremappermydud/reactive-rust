@@ -67,6 +67,11 @@ pub trait Backend: 'static {
 
     /// Click sound and vibration.
     fn feedback(&mut self, kind: Feedback);
+
+    /// Optional backend-specific handle for a node (used by `Raw` on Unity).
+    fn raw_handle(&self, _node: &Self::Node) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
 }
 
 /// Layout direction / strategy for a container node.
@@ -168,6 +173,7 @@ pub trait Host: 'static {
     fn set_layout_rule(&mut self, node: NodeId, rule: Rc<dyn LayoutRule>);
     fn set_handlers(&mut self, node: NodeId, handlers: Handlers);
     fn feedback(&mut self, kind: Feedback);
+    fn raw_handle(&self, node: NodeId) -> Option<Box<dyn std::any::Any>>;
     /// Recomputes layout if dirty and writes updated rects to the backend.
     fn layout(&mut self, viewport: Size);
 }
@@ -374,6 +380,10 @@ impl<B: Backend> Host for BackendHost<B> {
 
     fn feedback(&mut self, kind: Feedback) {
         self.backend.feedback(kind);
+    }
+
+    fn raw_handle(&self, node: NodeId) -> Option<Box<dyn std::any::Any>> {
+        self.backend_nodes.get(node).and_then(|n| self.backend.raw_handle(n))
     }
 
     fn layout(&mut self, viewport: Size) {

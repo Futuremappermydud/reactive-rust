@@ -10,14 +10,14 @@ reactive_quest_core = { path = "../reactive_quest_core" }
 reactive_quest_macros = { path = "../reactive_quest_macros" }
 
 [target.'cfg(target_os = "android")'.dependencies]
-quest_hook = { git = "https://github.com/QuestPackageManager/quest-hook-rs.git", default-features = false, features = ["il2cpp_v39", "flamingo", "util", "cache"] }
-tracing = "0.1"
+quest_hook = { git = "https://github.com/QuestPackageManager/quest-hook-rs.git", default-features = false, features = ["il2cpp_v39", "flamingo", "cache"] }
 
 [target.'cfg(target_os = "android")'.dependencies.bs_cordl]
 git = "https://github.com/QuestPackageManager/bs-cordl-rust.git"
 tag = "v4700.3.0"
 features = [
     "derive_Clone",
+    "HMUI+CurvedCanvasSettings",
     "HMUI+CurvedTextMeshPro",
     "HMUI+FlowCoordinator",
     "HMUI+ImageView",
@@ -35,17 +35,22 @@ features = [
     "UnityEngine+EventSystems+BaseEventData",
     "UnityEngine+EventSystems+EventTrigger",
     "UnityEngine+EventSystems+EventTriggerType",
+    "UnityEngine+EventSystems+ExecuteEvents",
     "UnityEngine+EventSystems+PointerEventData",
     "UnityEngine+EventSystems+RaycastResult",
     "UnityEngine+GameObject",
     "UnityEngine+Material",
     "UnityEngine+Object",
+    "UnityEngine+Quaternion",
     "UnityEngine+Rect",
     "UnityEngine+RectTransform",
+    "UnityEngine+RenderMode",
     "UnityEngine+Transform",
     "UnityEngine+UI+Button",
     "UnityEngine+UI+Graphic",
     "UnityEngine+UI+Selectable",
     "UnityEngine+Vector2",
     "UnityEngine+Vector3",
+    "VRUIControls+PhysicsRaycasterWithCache",
+    "VRUIControls+VRGraphicRaycaster",
 ]

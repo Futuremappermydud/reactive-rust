@@ -7,7 +7,7 @@ use slotmap::{SlotMap, new_key_type};
 use std::{
     any::Any,
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     mem::take,
     panic::{AssertUnwindSafe, Location, catch_unwind},
     rc::Rc,
@@ -66,6 +66,8 @@ struct Node {
     /// What read this in its last run.
     readers: BTreeSet<Key>,
     parent: Option<Key>,
+    /// Whether this scope's subtree is paused (effects stay dirty until resumed).
+    paused: bool,
     /// What goes away with it, in the order it was made.
     owned: BTreeMap<u64, Owned>,
 }
@@ -97,7 +99,7 @@ pub(crate) struct Runtime {
     /// The panics since the last report.
     panics: RefCell<Vec<Panic>>,
     /// The signals behind the globals. `None` while the first value is being worked out.
-    globals: RefCell<HashMap<usize, Option<Key>>>,
+    globals: RefCell<BTreeMap<usize, Option<Key>>>,
     /// What's being brought up to date right now, with `root` as a wall put there by `contain`.
     refreshing: RefCell<Vec<Key>>,
     /// How deeply `run` is nested on the Rust call stack.
@@ -371,10 +373,11 @@ impl Runtime {
             let was_clean = node.state == State::Clean;
             node.state = state;
             if was_clean {
-                if node.kind == Kind::Effect {
-                    self.queue.borrow_mut().insert((node.order, key));
-                }
+                let (kind, order) = (node.kind, node.order);
                 todo.extend(node.readers.iter().map(|&reader| (reader, State::Check)));
+                if kind == Kind::Effect && !is_paused_in(nodes, key) {
+                    self.queue.borrow_mut().insert((order, key));
+                }
             }
         }
     }
@@ -574,6 +577,54 @@ impl Runtime {
         true
     }
 
+    pub fn is_paused(&self, key: Key) -> bool {
+        let nodes = self.nodes.borrow();
+        is_paused_in(&nodes, key)
+    }
+
+    pub fn set_paused(&self, key: Key, paused: bool) {
+        let mut nodes = self.nodes.borrow_mut();
+        let Some(node) = nodes.get_mut(key) else { return };
+        if node.paused == paused {
+            return;
+        }
+        node.paused = paused;
+        if paused || is_paused_in(&nodes, key) {
+            return;
+        }
+        // Resuming an unpaused subtree: re-queue any effects that became dirty/check while paused.
+        let mut stack = vec![key];
+        let mut queue = self.queue.borrow_mut();
+        while let Some(cur) = stack.pop() {
+            let Some(n) = nodes.get(cur) else { continue };
+            if cur != key && n.paused {
+                continue;
+            }
+            if n.kind == Kind::Effect && n.state != State::Clean {
+                queue.insert((n.order, cur));
+            }
+            for owned in n.owned.values() {
+                if let Owned::Node(child) = owned {
+                    stack.push(*child);
+                }
+            }
+        }
+    }
+
+    /// Records a panic caught outside `contain` (such as a component body panic turned into an
+    /// error card) and returns its formatted message.
+    pub fn record_component_panic(
+        &self,
+        component: &'static str,
+        made_at: Line,
+        panic: Box<dyn Any + Send>,
+    ) -> String {
+        let raw = message(&*panic);
+        drop_safely(panic);
+        self.panics.borrow_mut().push(Panic { made_at, message: format!("{component}: {raw}") });
+        raw
+    }
+
     /// Ancestors of `key` up to `root`, outermost first.
     fn ancestors(&self, key: Key) -> Vec<Key> {
         let nodes = self.nodes.borrow();
@@ -607,12 +658,15 @@ impl Runtime {
             report.rounds += 1;
             self.round.set(report.rounds);
             while let Some((order, key)) = round.pop_first() {
-                if !self.exists(key) {
+                if !self.exists(key) || self.is_paused(key) {
                     continue;
                 }
                 // Bring everything this effect belongs to up to date first, outermost first, so an
                 // effect that's about to be removed doesn't run once more with old data.
                 for anc in self.ancestors(key) {
+                    if self.is_paused(anc) {
+                        continue;
+                    }
                     let info =
                         self.nodes.borrow().get(anc).map(|n| (n.kind, n.state, n.order, n.made_at));
                     let Some((kind, state, anc_order, anc_made_at)) = info else { continue };
@@ -671,6 +725,18 @@ impl Runtime {
     }
 }
 
+/// Returns whether `key` or any of its enclosing ancestors is paused.
+fn is_paused_in(nodes: &Nodes, mut key: Key) -> bool {
+    while let Some(node) = nodes.get(key) {
+        if node.paused {
+            return true;
+        }
+        let Some(parent) = node.parent else { break };
+        key = parent;
+    }
+    false
+}
+
 /// Makes something follow nothing.
 fn unlink(nodes: &mut Nodes, key: Key) {
     let Some(node) = nodes.get_mut(key) else { return };
@@ -719,6 +785,7 @@ impl Node {
             sources: Vec::new(),
             readers: BTreeSet::new(),
             parent,
+            paused: false,
             owned: BTreeMap::new(),
         }
     }

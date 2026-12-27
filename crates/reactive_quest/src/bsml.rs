@@ -5,7 +5,8 @@ use bs_cordl::{
     HMUI::{FlowCoordinator, ViewController},
     System,
     TMPro::TMP_FontAsset,
-    UnityEngine::Material,
+    UnityEngine::{GameObject, Material},
+    VRUIControls::PhysicsRaycasterWithCache,
 };
 use quest_hook::libil2cpp::{Gc, Type};
 use std::{
@@ -129,10 +130,117 @@ impl Drop for Function {
     }
 }
 
+/// libc++ backing object for `std::function<void(UnityEngine::GameObject*, bool)>`.
+#[repr(C)]
+struct ObjectTab {
+    methods: &'static MethodsTab,
+    callback: ManuallyDrop<Rc<dyn Fn(Gc<GameObject>, bool)>>,
+}
+
+#[repr(C)]
+struct TableTab {
+    offset_to_top: isize,
+    type_info: *const c_void,
+    methods: MethodsTab,
+}
+
+#[repr(C)]
+struct MethodsTab {
+    drop: unsafe extern "C" fn(*mut ObjectTab),
+    drop_and_free: unsafe extern "C" fn(*mut ObjectTab),
+    copy: unsafe extern "C" fn(*const ObjectTab) -> *mut ObjectTab,
+    copy_to: unsafe extern "C" fn(*const ObjectTab, *mut ObjectTab),
+    destroy: unsafe extern "C" fn(*mut ObjectTab),
+    destroy_and_free: unsafe extern "C" fn(*mut ObjectTab),
+    call: unsafe extern "C" fn(*mut ObjectTab, Gc<GameObject>, bool),
+    target: unsafe extern "C" fn(*const ObjectTab, *const c_void) -> *const c_void,
+    target_type: unsafe extern "C" fn(*const ObjectTab) -> *const c_void,
+}
+
+unsafe impl Sync for TableTab {}
+
+static TABLE_TAB: TableTab = TableTab {
+    offset_to_top: 0,
+    type_info: ptr::null(),
+    methods: MethodsTab {
+        drop: end_tab,
+        drop_and_free: end_and_free_tab,
+        copy: copy_tab,
+        copy_to: copy_to_tab,
+        destroy: end_tab,
+        destroy_and_free: end_and_free_tab,
+        call: call_tab,
+        target: target_tab,
+        target_type: target_type_tab,
+    },
+};
+
+unsafe extern "C" fn end_tab(o: *mut ObjectTab) {
+    unsafe { ManuallyDrop::drop(&mut (*o).callback) }
+}
+unsafe extern "C" fn end_and_free_tab(o: *mut ObjectTab) {
+    unsafe {
+        end_tab(o);
+        drop(Box::from_raw(o))
+    }
+}
+unsafe extern "C" fn copy_tab(o: *const ObjectTab) -> *mut ObjectTab {
+    unsafe { ObjectTab::boxed((*(*o).callback).clone()) }
+}
+unsafe extern "C" fn copy_to_tab(o: *const ObjectTab, to: *mut ObjectTab) {
+    unsafe { to.write(ObjectTab { methods: (*o).methods, callback: (*o).callback.clone() }) }
+}
+unsafe extern "C" fn call_tab(o: *mut ObjectTab, go: Gc<GameObject>, first: bool) {
+    unsafe { ((*o).callback)(go, first) }
+}
+unsafe extern "C" fn target_tab(_: *const ObjectTab, _: *const c_void) -> *const c_void {
+    ptr::null()
+}
+unsafe extern "C" fn target_type_tab(_: *const ObjectTab) -> *const c_void {
+    ptr::null()
+}
+
+impl ObjectTab {
+    fn boxed(f: Rc<dyn Fn(Gc<GameObject>, bool)>) -> *mut ObjectTab {
+        Box::into_raw(Box::new(ObjectTab {
+            methods: &TABLE_TAB.methods,
+            callback: ManuallyDrop::new(f),
+        }))
+    }
+}
+
+/// `std::function<void(GameObject*, bool)>` with the same 48-byte Android NDK libc++ layout.
+#[repr(C, align(16))]
+struct FunctionTab {
+    inline: [usize; 4],
+    object: *mut ObjectTab,
+}
+
+const _: () = assert!(size_of::<FunctionTab>() == 48 && offset_of!(FunctionTab, object) == 32);
+
+impl FunctionTab {
+    fn new(f: Rc<dyn Fn(Gc<GameObject>, bool)>) -> Self {
+        FunctionTab { inline: [0; 4], object: ObjectTab::boxed(f) }
+    }
+}
+
+impl Drop for FunctionTab {
+    fn drop(&mut self) {
+        let Some(object) = ptr::NonNull::new(self.object) else { return };
+        let inside = ptr::eq(self.object.cast(), &self.inline);
+        unsafe {
+            let m = *object.cast::<&MethodsTab>().as_ptr();
+            if inside { (m.destroy)(self.object) } else { (m.destroy_and_free)(self.object) }
+        }
+    }
+}
+
 #[link(name = "libbsml.so", kind = "raw-dylib", modifiers = "+verbatim")]
 unsafe extern "C-unwind" {
     #[link_name = "_ZN4BSML8Register18RegisterMenuButtonENSt6__ndk117basic_string_viewIcNS1_11char_traitsIcEEEES5_NS1_8functionIFvvEEE"]
     fn register_menu_button(text: Str, hint: Str, on_click: *mut c_void) -> *mut c_void;
+    #[link_name = "_ZN4BSML8Register24RegisterGameplaySetupTabENSt6__ndk117basic_string_viewIcNS1_11char_traitsIcEEEENS1_8functionIFvPN11UnityEngine10GameObjectEbEEENS_8MenuTypeE"]
+    fn register_gameplay_setup_tab(name: Str, callback: *mut c_void, menu_type: u32) -> bool;
     #[link_name = "_ZN4BSML7Helpers20CreateViewControllerEPN6System4TypeE"]
     fn create_view_controller(ty: Gc<System::Type>) -> Gc<ViewController>;
     #[link_name = "_ZN4BSML7Helpers22GetMainFlowCoordinatorEv"]
@@ -143,7 +251,12 @@ unsafe extern "C-unwind" {
     fn get_main_ui_font_material() -> Gc<Material>;
     #[link_name = "_ZN4BSML7Helpers14GetUINoGlowMatEv"]
     fn get_ui_no_glow_mat() -> Gc<Material>;
+    #[link_name = "_ZN4BSML7Helpers28GetPhysicsRaycasterWithCacheEv"]
+    fn get_physics_raycaster_with_cache() -> Gc<PhysicsRaycasterWithCache>;
 }
+
+/// `BSML::MenuType::All` (Solo | Online | Campaign | Custom).
+pub const MENU_TYPE_ALL: u32 = 1 | 2 | 4 | 8;
 
 pub fn cs_type<T: Type>() -> Gc<System::Type> {
     Gc::from(ptr::from_ref(T::class().ty().reflection_object()).cast_mut().cast::<System::Type>())
@@ -154,6 +267,19 @@ pub fn menu_button(text: &str, hint: &str, on_click: impl Fn() -> Game + 'static
     let label = text.to_string();
     let mut callback = Function::new(Rc::new(move || guard(&label, || on_click())));
     unsafe { register_menu_button(Str::new(text), Str::new(hint), (&raw mut callback).cast()) };
+}
+
+/// Registers a gameplay setup tab in BSML.
+pub fn gameplay_setup_tab(
+    name: &str,
+    menu_type: u32,
+    on_activate: impl Fn(Gc<GameObject>, bool) -> Game + 'static,
+) -> bool {
+    let label = format!("SetupTab({name})");
+    let mut callback = FunctionTab::new(Rc::new(move |go, first| {
+        guard(&label, || on_activate(go, first));
+    }));
+    unsafe { register_gameplay_setup_tab(Str::new(name), (&raw mut callback).cast(), menu_type) }
 }
 
 pub fn view_controller() -> Gc<ViewController> {
@@ -174,4 +300,8 @@ pub fn font_material() -> Gc<Material> {
 
 pub fn no_glow_material() -> Gc<Material> {
     unsafe { get_ui_no_glow_mat() }
+}
+
+pub fn physics_raycaster() -> Gc<PhysicsRaycasterWithCache> {
+    unsafe { get_physics_raycaster_with_cache() }
 }

@@ -163,6 +163,55 @@ impl MountCtx {
         });
         id
     }
+
+    /// Returns the backend-specific raw handle for `node`, if any.
+    pub fn raw_handle(&self, node: NodeId) -> Option<Box<dyn std::any::Any>> {
+        self.host.borrow().raw_handle(node)
+    }
+}
+
+/// Mounts a `#[component]` inside a child scope wrapped in `catch_unwind`.
+///
+/// If the component body or mount panics, any partial nodes and effects it created are disposed,
+/// the panic is recorded into the runtime's next [`FrameReport`](crate::FrameReport), and a
+/// compact error card is mounted in its place so the rest of the UI keeps working.
+#[track_caller]
+pub fn mount_component(
+    name: &'static str,
+    common: crate::elements::CommonProps,
+    build: impl FnOnce() -> AnyView,
+    ctx: &MountCtx,
+) {
+    let made_at = std::panic::Location::caller();
+    let group = ctx.subgroup();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Scope::new(|| {
+            let view = crate::runtime::in_component_body(name, build);
+            crate::elements::apply_common_to_view(common, view).mount(&group);
+        })
+    }));
+    if let Err(panic) = result {
+        let msg = crate::runtime::rt().record_component_panic(name, made_at, panic);
+        mount_error_card(name, &msg, &group);
+    }
+}
+
+fn mount_error_card(name: &'static str, msg: &str, ctx: &MountCtx) {
+    use crate::{
+        elements::{Label, Panel},
+        types::{Color, Edges},
+    };
+    let card_text = format!("{name} error: {msg}");
+    Panel::new()
+        .color(Color::rgba(0.45, 0.08, 0.08, 0.95))
+        .padding(Edges::all(2.0))
+        .children(Children::new(vec![
+            Label::new(card_text)
+                .color(Color::rgba(1.0, 0.85, 0.85, 1.0))
+                .font_size(3.5)
+                .into_any(),
+        ]))
+        .mount(ctx);
 }
 
 /// Anything that can be mounted into a UI tree.

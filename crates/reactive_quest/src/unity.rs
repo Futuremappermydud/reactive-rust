@@ -2,6 +2,7 @@
 
 use crate::{
     bsml, input,
+    log::error,
     runtime::{Game, RootId},
 };
 use bs_cordl::{
@@ -21,7 +22,6 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
-use tracing::error;
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
@@ -34,6 +34,14 @@ fn next_key() -> UnityNodeKey {
 
 pub fn add_component<T: RefType>(mut go: Gc<GameObject>) -> Game<Gc<T>> {
     Ok(go.AddComponent_Type0(bsml::cs_type::<T>())?.cast().unwrap())
+}
+
+pub fn get_or_add_component<T: RefType>(mut go: Gc<GameObject>) -> Game<Gc<T>> {
+    let existing = go.GetComponent_Type1(bsml::cs_type::<T>())?;
+    if !existing.is_null() {
+        return Ok(existing.cast().unwrap());
+    }
+    add_component::<T>(go)
 }
 
 fn to_ucolor(c: Color) -> UColor {
@@ -483,5 +491,10 @@ impl Backend for UnityBackend {
 
     fn feedback(&mut self, _kind: Feedback) {
         // Tactile/audio click feedback arrives in Milestone 7.
+    }
+
+    fn raw_handle(&self, node: &Self::Node) -> Option<Box<dyn std::any::Any>> {
+        let inner = node.inner.borrow();
+        inner.rect.is_awake().then(|| Box::new(inner.rect.as_gc()) as Box<dyn std::any::Any>)
     }
 }

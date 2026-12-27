@@ -1,16 +1,19 @@
 //! Pointer input routing via Flamingo hooks on `EventTrigger.Execute` and `UI.Button.Press`.
 
 use crate::{
+    log::{error, info},
     runtime::{self, Game, MainThread, RootId, guard},
     unity::UnityNodeKey,
 };
 use bs_cordl::UnityEngine::{
-    EventSystems::{BaseEventData, EventTrigger, EventTriggerType, PointerEventData},
+    EventSystems::{
+        BaseEventData, EventTrigger, EventTriggerType, ExecuteEvents, PointerEventData,
+    },
+    GameObject,
     UI::Button as UButton,
 };
 use quest_hook::{hook, libil2cpp::Gc};
-use std::collections::HashMap;
-use tracing::{error, info};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TriggerTarget {
@@ -25,8 +28,8 @@ struct ButtonTarget {
     key: UnityNodeKey,
 }
 
-static TRIGGERS: MainThread<HashMap<usize, TriggerTarget>> = MainThread::new();
-static BUTTONS: MainThread<HashMap<usize, ButtonTarget>> = MainThread::new();
+static TRIGGERS: MainThread<BTreeMap<usize, TriggerTarget>> = MainThread::new();
+static BUTTONS: MainThread<BTreeMap<usize, ButtonTarget>> = MainThread::new();
 static HOVERED: MainThread<Option<(usize, TriggerTarget)>> = MainThread::new();
 static PRESSED: MainThread<Option<(usize, TriggerTarget)>> = MainThread::new();
 
@@ -80,13 +83,27 @@ fn execute(this: &mut EventTrigger, id: EventTriggerType, event: Gc<BaseEventDat
     let ptr = (this as *const EventTrigger) as usize;
     let target = TRIGGERS.with(|m| m.get(&ptr).copied());
     if let Some(target) = target {
-        guard("pointer", || handle_trigger(ptr, target, &id, event));
+        guard("pointer", || handle_trigger(this, ptr, target, &id, event));
         return;
     }
     execute.original(this, id, event);
 }
 
+fn parent_game_object(trigger: &mut EventTrigger) -> Game<Option<Gc<GameObject>>> {
+    let mut tf = trigger.get_transform()?;
+    if tf.is_null() {
+        return Ok(None);
+    }
+    let mut parent = tf.get_parent()?;
+    if parent.is_null() {
+        return Ok(None);
+    }
+    let go = parent.get_gameObject()?;
+    Ok((!go.is_null()).then_some(go))
+}
+
 fn handle_trigger(
+    trigger: &mut EventTrigger,
     ptr: usize,
     target: TriggerTarget,
     id: &EventTriggerType,
@@ -124,22 +141,65 @@ fn handle_trigger(
                 runtime::dispatch_click(target.root, target.key);
             }
         }
+        EventTriggerType::InitializePotentialDrag => {
+            if !runtime::has_drag_handler(target.root, target.key)
+                && !event.is_null()
+                && let Some(parent_go) = parent_game_object(trigger)?
+            {
+                let h = ExecuteEvents::get_initializePotentialDrag()?;
+                let _ = ExecuteEvents::ExecuteHierarchy(parent_go, event, h)?;
+            }
+        }
+        EventTriggerType::BeginDrag => {
+            if !runtime::has_drag_handler(target.root, target.key)
+                && !event.is_null()
+                && let Some(parent_go) = parent_game_object(trigger)?
+            {
+                let h = ExecuteEvents::get_beginDragHandler()?;
+                let _ = ExecuteEvents::ExecuteHierarchy(parent_go, event, h)?;
+            }
+        }
         EventTriggerType::Drag => {
+            let mut handled = false;
             if !event.is_null()
                 && let Ok(mut pe) = event.cast::<PointerEventData>()
                 && !pe.is_null()
             {
                 let delta = pe.get_delta()?;
-                runtime::dispatch_drag(target.root, target.key, (delta.x, delta.y));
+                handled = runtime::dispatch_drag(target.root, target.key, (delta.x, delta.y));
+            }
+            if !handled
+                && !event.is_null()
+                && let Some(parent_go) = parent_game_object(trigger)?
+            {
+                let h = ExecuteEvents::get_dragHandler()?;
+                let _ = ExecuteEvents::ExecuteHierarchy(parent_go, event, h)?;
+            }
+        }
+        EventTriggerType::EndDrag => {
+            if !runtime::has_drag_handler(target.root, target.key)
+                && !event.is_null()
+                && let Some(parent_go) = parent_game_object(trigger)?
+            {
+                let h = ExecuteEvents::get_endDragHandler()?;
+                let _ = ExecuteEvents::ExecuteHierarchy(parent_go, event, h)?;
             }
         }
         EventTriggerType::Scroll => {
+            let mut handled = false;
             if !event.is_null()
                 && let Ok(mut pe) = event.cast::<PointerEventData>()
                 && !pe.is_null()
             {
                 let scroll = pe.get_scrollDelta()?;
-                runtime::dispatch_scroll(target.root, target.key, (scroll.x, scroll.y));
+                handled = runtime::dispatch_scroll(target.root, target.key, (scroll.x, scroll.y));
+            }
+            if !handled
+                && !event.is_null()
+                && let Some(parent_go) = parent_game_object(trigger)?
+            {
+                let h = ExecuteEvents::get_scrollHandler()?;
+                let _ = ExecuteEvents::ExecuteHierarchy(parent_go, event, h)?;
             }
         }
         _ => {}

@@ -249,15 +249,12 @@ pub fn expand(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 fn #body_fn #impl_generics (#(#field_names: #field_types),*) -> impl #core::View #where_clause {
                     #body
                 }
-                let view = #core::__macro::in_component_body(
+                #core::__macro::mount_component(
                     stringify!(#name),
-                    move || #body_fn(#(#field_names),*),
-                );
-                #core::__macro::apply_common_to_view(
                     common,
-                    #core::View::into_any(view),
-                )
-                .mount(ctx);
+                    move || #core::View::into_any(#body_fn(#(#field_names),*)),
+                    ctx,
+                );
             }
         }
     }

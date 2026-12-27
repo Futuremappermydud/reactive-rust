@@ -49,6 +49,22 @@ impl Scope {
     pub fn dispose(self) {
         rt().dispose(self.key);
     }
+
+    /// Pauses effects inside this scope's subtree while keeping signals and state alive.
+    pub fn pause(&self) {
+        rt().set_paused(self.key, true);
+    }
+
+    /// Resumes effects inside this scope's subtree and queues any updates that arrived while
+    /// paused so they catch up on the next frame.
+    pub fn resume(&self) {
+        rt().set_paused(self.key, false);
+    }
+
+    /// Returns whether this scope (or any enclosing scope) is currently paused.
+    pub fn is_paused(&self) -> bool {
+        rt().is_paused(self.key)
+    }
 }
 
 /// Calls `f` when the scope it's called in ends, or before the effect it's called in runs again.

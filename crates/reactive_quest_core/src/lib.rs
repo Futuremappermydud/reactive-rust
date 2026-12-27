@@ -48,6 +48,9 @@ pub mod __macro {
         elements::{CommonProps, apply_common_to_view},
         prop::{signal_add_assign, signal_div_assign, signal_mul_assign, signal_sub_assign},
         runtime::in_component_body,
-        view::{AnyView, Children, View, dynamic_branch, dynamic_for, dynamic_value, dynamic_view},
+        view::{
+            AnyView, Children, View, dynamic_branch, dynamic_for, dynamic_value, dynamic_view,
+            mount_component,
+        },
     };
 }

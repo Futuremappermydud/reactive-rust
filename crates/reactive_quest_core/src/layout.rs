@@ -5,7 +5,7 @@ use crate::{
     types::{Align, FontStyle, Justify, Length, Pin, Rect, Size},
 };
 use slotmap::SecondaryMap;
-use std::{cell::RefCell, collections::HashMap, marker::PhantomData, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc};
 use taffy::{TraversePartialTree, prelude as tf};
 
 /// Available space passed to a custom [`LayoutRule`].
@@ -112,7 +112,7 @@ impl<R: LayoutRule, F: Fn() -> R + 'static> IntoLayoutRule<DynamicRule<R>> for F
     }
 }
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct TextCacheKey {
     text: String,
     font_size_bits: u32,
@@ -163,7 +163,7 @@ impl LayoutNodeMeta {
 pub(crate) struct LayoutEngine {
     taffy: tf::TaffyTree<NodeId>,
     taffy_ids: SecondaryMap<NodeId, tf::NodeId>,
-    text_cache: HashMap<TextCacheKey, Size>,
+    text_cache: BTreeMap<TextCacheKey, Size>,
     last_viewport: Option<Size>,
     dirty_roots: Vec<NodeId>,
     pub last_layout_roots: Vec<NodeId>,
@@ -182,7 +182,7 @@ impl LayoutEngine {
         LayoutEngine {
             taffy,
             taffy_ids,
-            text_cache: HashMap::new(),
+            text_cache: BTreeMap::new(),
             last_viewport: None,
             dirty_roots: vec![root],
             last_layout_roots: Vec::new(),
@@ -498,7 +498,7 @@ impl LayoutEngine {
 struct MeasureCtx<'a, B: Backend> {
     taffy: &'a mut tf::TaffyTree<NodeId>,
     taffy_ids: &'a SecondaryMap<NodeId, tf::NodeId>,
-    text_cache: &'a mut HashMap<TextCacheKey, Size>,
+    text_cache: &'a mut BTreeMap<TextCacheKey, Size>,
     measure_misses: &'a mut usize,
     meta: &'a mut SecondaryMap<NodeId, LayoutNodeMeta>,
     backend: &'a mut B,
@@ -671,7 +671,7 @@ fn measure_leaf_node<B: Backend>(
     m: &LayoutNodeMeta,
     known_dimensions: tf::Size<Option<f32>>,
     available_space: tf::Size<tf::AvailableSpace>,
-    text_cache: &mut HashMap<TextCacheKey, Size>,
+    text_cache: &mut BTreeMap<TextCacheKey, Size>,
     measure_misses: &mut usize,
     backend: &mut B,
 ) -> tf::Size<f32> {

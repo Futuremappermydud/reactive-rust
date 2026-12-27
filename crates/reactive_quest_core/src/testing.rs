@@ -329,6 +329,26 @@ impl TestUi {
         }
     }
 
+    /// Pauses this UI's root scope (simulating a closed screen sleeping).
+    pub fn pause(&self) {
+        if let Some(scope) = &self.scope {
+            scope.pause();
+        }
+    }
+
+    /// Resumes this UI's root scope and delivers any updates that arrived while paused.
+    pub fn resume(&self) -> FrameReport {
+        if let Some(scope) = &self.scope {
+            scope.resume();
+        }
+        self.frame()
+    }
+
+    /// Returns whether this UI's root scope is currently paused.
+    pub fn is_paused(&self) -> bool {
+        self.scope.as_ref().is_some_and(Scope::is_paused)
+    }
+
     fn walk_visible(
         &self,
         host: &BackendHost<TestBackend>,

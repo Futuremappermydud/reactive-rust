@@ -2,10 +2,12 @@
 //! and pointer event dispatch.
 
 use crate::{
-    input, screen,
+    input,
+    log::{error, info, warn},
+    screen,
     unity::{UnityBackend, UnityNode, UnityNodeKey},
 };
-use bs_cordl::UnityEngine::{GameObject, RectTransform, Transform};
+use bs_cordl::UnityEngine::{GameObject, Object, RectTransform, Transform};
 use quest_hook::{
     hook,
     libil2cpp::{Gc, GcTracked, SafePtr},
@@ -17,16 +19,15 @@ use reactive_quest_core::{
 };
 use std::{
     cell::{RefCell, UnsafeCell},
-    collections::HashMap,
+    collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
-use tracing::{error, info, warn};
 
 pub type Game<T = ()> = quest_hook::libil2cpp::Result<T>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RootId(u64);
 
 struct MountedRoot {
@@ -35,6 +36,7 @@ struct MountedRoot {
     root_rect: SafePtr<RectTransform>,
     scope: Option<Scope>,
     active: bool,
+    destroy_root_on_unmount: bool,
 }
 
 unsafe extern "C" {
@@ -98,11 +100,11 @@ impl<T: Default> MainThread<T> {
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
-static ROOTS: MainThread<HashMap<RootId, MountedRoot>> = MainThread::new();
+static ROOTS: MainThread<BTreeMap<RootId, MountedRoot>> = MainThread::new();
 
-/// Initializes Android logcat tracing for the mod. Call from `setup`.
+/// Initializes Android logcat logging for the mod. Call from `setup`.
 pub fn setup_log(tag: &str) {
-    quest_hook::setup_log(tag);
+    crate::log::setup_log(tag);
 }
 
 /// Initializes `reactive_quest`: claims the Unity main thread and installs the frame, back-button,
@@ -139,11 +141,12 @@ pub fn guard(what: &str, f: impl FnOnce() -> Game) {
 }
 
 /// Mounts `view` into an existing Unity `GameObject` / `RectTransform` and registers it with the
-/// frame loop.
-pub fn mount_root(
+/// frame loop. When `destroy_root_on_unmount` is true, `unmount_root` also destroys `root_go`.
+pub fn mount_root_with_options(
     root_go: SafePtr<GameObject>,
     root_rect: SafePtr<RectTransform>,
     view: AnyView,
+    destroy_root_on_unmount: bool,
 ) -> Game<RootId> {
     let id = RootId(NEXT_ROOT.fetch_add(1, Ordering::Relaxed));
 
@@ -179,31 +182,79 @@ pub fn mount_root(
     host.borrow_mut().layout(viewport);
 
     ROOTS.with_mut(|roots| {
-        roots
-            .insert(id, MountedRoot { host, root_go, root_rect, scope: Some(scope), active: true });
+        roots.insert(
+            id,
+            MountedRoot {
+                host,
+                root_go,
+                root_rect,
+                scope: Some(scope),
+                active: true,
+                destroy_root_on_unmount,
+            },
+        );
     });
     Ok(id)
 }
 
+/// Mounts `view` into a Beat Saber / BSML-owned `GameObject` / `RectTransform` (which is not
+/// destroyed when the root unmounts).
+pub fn mount_root(
+    root_go: SafePtr<GameObject>,
+    root_rect: SafePtr<RectTransform>,
+    view: AnyView,
+) -> Game<RootId> {
+    mount_root_with_options(root_go, root_rect, view, false)
+}
+
 pub fn set_root_active(id: RootId, active: bool) {
-    ROOTS.with_mut(|roots| {
-        if let Some(root) = roots.get_mut(&id) {
-            root.active = active;
+    if !active {
+        // Section 5.8: deliver any last changes before putting the screen to sleep.
+        deliver_frame_and_log();
+    }
+    let layout_target = ROOTS.with_mut(|roots| {
+        let root = roots.get_mut(&id)?;
+        root.active = active;
+        if let Some(scope) = &root.scope {
+            if active {
+                scope.resume();
+            } else {
+                scope.pause();
+            }
         }
+        active.then(|| (root.host.clone(), root.root_rect.clone()))
     });
+    if let Some((host, rect)) = layout_target {
+        // Section 5.8: when opening again, catch up in one frame and update layout immediately.
+        deliver_frame_and_log();
+        if rect.is_awake() {
+            let viewport = rect_size(&rect);
+            host.borrow_mut().layout(viewport);
+        }
+    }
 }
 
 pub fn unmount_root(id: RootId) {
     let removed = ROOTS.with_mut(|roots| roots.remove(&id));
-    if let Some(mut root) = removed
-        && let Some(scope) = root.scope.take()
-    {
-        scope.dispose();
+    if let Some(mut root) = removed {
+        if let Some(scope) = root.scope.take() {
+            scope.dispose();
+        }
+        if root.destroy_root_on_unmount
+            && root.root_go.is_awake()
+            && let Ok(obj) = root.root_go.as_gc().cast::<Object>()
+        {
+            let _ = Object::Destroy_Object1(obj);
+        }
     }
 }
 
 pub fn is_root_alive(id: RootId) -> bool {
     ROOTS.with(|roots| roots.get(&id).is_some_and(|r| r.root_go.is_awake()))
+}
+
+pub fn active_root_count() -> usize {
+    ROOTS.with(|roots| roots.len())
 }
 
 fn rect_size(rect: &SafePtr<RectTransform>) -> Size {
@@ -222,16 +273,7 @@ fn canvas_frame() {
     canvas_frame.original();
 }
 
-fn step_frame() -> Game {
-    // 1. Prune any roots whose Unity GameObject was destroyed (e.g. soft restart).
-    let dead: Vec<RootId> = ROOTS.with(|roots| {
-        roots.iter().filter_map(|(&id, root)| (!root.root_go.is_awake()).then_some(id)).collect()
-    });
-    for id in dead {
-        unmount_root(id);
-    }
-
-    // 2. Deliver reactive updates.
+fn deliver_frame_and_log() {
     let report = frame();
     for p in &report.panics {
         error!("reactive_quest: panic from {}: {}", p.made_at, p.message);
@@ -242,6 +284,19 @@ fn step_frame() -> Game {
             report.rounds, report.deliveries, report.unsettled
         );
     }
+}
+
+fn step_frame() -> Game {
+    // 1. Prune any roots whose Unity GameObject was destroyed (e.g. soft restart).
+    let dead: Vec<RootId> = ROOTS.with(|roots| {
+        roots.iter().filter_map(|(&id, root)| (!root.root_go.is_awake()).then_some(id)).collect()
+    });
+    for id in dead {
+        unmount_root(id);
+    }
+
+    // 2. Deliver reactive updates.
+    deliver_frame_and_log();
 
     // 3. Recompute layout for active roots whose tree or size changed.
     let active_roots: Vec<(Rc<RefCell<BackendHost<UnityBackend>>>, SafePtr<RectTransform>)> = ROOTS
@@ -350,19 +405,45 @@ pub fn dispatch_click(root_id: RootId, key: UnityNodeKey) {
     }
 }
 
-pub fn dispatch_drag(root_id: RootId, key: UnityNodeKey, delta: (f32, f32)) {
+pub fn has_drag_handler(root_id: RootId, key: UnityNodeKey) -> bool {
+    with_root_host(root_id, |host| {
+        let mut cur = find_node(host, host.root(), key);
+        while let Some(id) = cur {
+            if let Some(h) = host.handlers(id)
+                && h.on_drag.is_some()
+            {
+                return true;
+            }
+            cur = host.parent_of(id);
+        }
+        false
+    })
+    .unwrap_or(false)
+}
+
+pub fn dispatch_drag(root_id: RootId, key: UnityNodeKey, delta: (f32, f32)) -> bool {
     let action = with_root_host(root_id, |host| {
-        let id = find_node(host, host.root(), key)?;
-        let h = host.handlers(id)?;
-        h.on_drag.is_some().then_some(h.on_drag)
+        let mut cur = find_node(host, host.root(), key);
+        while let Some(id) = cur {
+            if let Some(h) = host.handlers(id)
+                && h.on_drag.is_some()
+            {
+                return Some(h.on_drag);
+            }
+            cur = host.parent_of(id);
+        }
+        None
     })
     .flatten();
     if let Some(cb) = action {
         cb.call(delta);
+        true
+    } else {
+        false
     }
 }
 
-pub fn dispatch_scroll(root_id: RootId, key: UnityNodeKey, delta: (f32, f32)) {
+pub fn dispatch_scroll(root_id: RootId, key: UnityNodeKey, delta: (f32, f32)) -> bool {
     // Bubble unhandled scroll events up our tree (section 5.7 step 5).
     let action = with_root_host(root_id, |host| {
         let mut cur = find_node(host, host.root(), key);
@@ -379,5 +460,8 @@ pub fn dispatch_scroll(root_id: RootId, key: UnityNodeKey, delta: (f32, f32)) {
     .flatten();
     if let Some(cb) = action {
         cb.call(delta);
+        true
+    } else {
+        false
     }
 }

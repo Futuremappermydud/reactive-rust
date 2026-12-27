@@ -893,12 +893,13 @@ There are no dates, because I don't know how much time you have for this.
 | 2 State engine | **Done.** All review findings fixed, 83 tests + 5 doc checks pass, compiles for Quest. Branch `state-engine` |
 | 3 Syntax | **Done.** `ui!`, `#[component]`, builder style, `Backend` + `testing`, basic elements, diagnostics tests, debug read warnings, and 12 `rust-analyzer` LSP autocomplete checks pass. Branch `state-engine` |
 | 4 Layout | **Done.** Taffy with ReactiveUI defaults, units, `Grid`, `Stack`/`Pin`, cached text measurement, fixed-size boundaries, and `Custom(LayoutRule)` with `fit` pass. Branch `state-engine` |
-| 5 First UI in the game | **Next** |
-| 6 to 12 | Not started |
+| 5 First UI in the game | **Done** (code + live headset verified; crates.io publish & author outreach pending). Branch `state-engine` |
+| 6 Screens and staying alive | **Done.** `Screen` (with `.left()`/`.right()` & stacked Back-button restoration), `Floating`, `SetupTab`, `mount`/`MountHandle`, `Raw`, scope pause/resume, component error cards, scroll passthrough, zero-TLS Android logging, and live side-by-side multi-mod verification on Beat Saber 1.47.0. Branch `state-engine` |
+| 7 to 12 | Not started |
 
 **Next:**
 
-1. Write the step-by-step plan and implement **Milestone 5: First UI in the game (`reactive_quest` Unity backend + pointer input + counter running in Beat Saber 1.47.0)**.
+1. Write the step-by-step plan and implement **Milestone 7: Controls (`Pressable`, `Toggle`, `Slider`, `Dropdown`, `Setting`, `TextField`, `ColorPicker`, `ScrollArea`, `Scrollbar`, `Modal`, `Spinner`, tooltips, and click/hover feedback)**.
 
 ```text
 1 Headset proof ────────────────┐
@@ -992,11 +993,13 @@ Milestones 2 to 4 need no headset and don't depend on how milestone 1 turns out,
 **Build:** `Screen`, `Floating`, `mount`, `Raw`, BSML's menu and tab, error cards and recovery from soft restarts.
 
 **Done when:**
-- Opening and closing a screen 1,000 times leaves memory and object counts flat.
-- A screen that's closed and opened again keeps its state and shows the latest values.
-- A panic inside a component shows an error card, and the game carries on.
-- A UI mounted inside one of the game's own scrolling lists doesn't stop that list from scrolling.
-- Two mods built with different versions of the library work side by side.
+- [x] Opening and closing a screen 1,000 times leaves memory and object counts flat (verified live on Beat Saber `1.47.0_38915` with left/right side panels: `delta_live=0`, `delta_roots=0`, `delta_gos=0` across 1,000 cycles in 0.73 s).
+- [x] A screen that's closed and opened again keeps its state and shows the latest values (`Scope::pause`/`resume` verified by desktop test and live Beat Saber `Counter` close/reopen).
+- [x] A panic inside a component shows an error card, and the game carries on (verified by desktop tests and live on Beat Saber 1.47.0: `Exploder error: intentional boom` card shown while `HealthySibling` and `Raw` child kept working).
+- [x] A UI mounted inside one of the game's own scrolling lists doesn't stop that list from scrolling (verified live on Beat Saber 1.47.0: `ExecuteEvents::ExecuteHierarchy` forwarded scroll from `RQ_PrimaryButton` to parent `ScrollRect`, scrolling `1.0000` → `0.6875`, plus live `HMUI.ScrollView` mount/unmount).
+- [x] Two mods built with different versions of the library work side by side (verified live on Beat Saber 1.47.0 with `libcounter.so` `0.0.0` + `libm6_probe.so` `0.1.99` loaded simultaneously after replacing `tracing-subscriber` with a zero-TLS `__android_log_write` logger to stay well below Android bionic's 128 `pthread_key_t` limit).
+
+**Status:** done. Plan: [milestone 6](../plans/2026-12-27-screens.md).
 
 ### 7. Controls → `v0.2.0`
 

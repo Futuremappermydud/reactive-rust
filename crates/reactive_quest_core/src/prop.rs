@@ -298,16 +298,24 @@ impl<A: 'static> Callback<A> {
 }
 
 impl Callback<()> {
+    #[track_caller]
     pub fn from_action(f: impl FnMut() + 'static) -> Self {
+        let made_at = std::panic::Location::caller();
         let f = RefCell::new(f);
-        Callback(Some(Rc::new(move |()| (f.borrow_mut())())))
+        Callback(Some(Rc::new(move |()| {
+            crate::runtime::rt().contain(made_at, || (f.borrow_mut())());
+        })))
     }
 }
 
 impl<A: 'static> Callback<A> {
+    #[track_caller]
     pub fn from_handler(f: impl FnMut(A) + 'static) -> Self {
+        let made_at = std::panic::Location::caller();
         let f = RefCell::new(f);
-        Callback(Some(Rc::new(move |arg| (f.borrow_mut())(arg))))
+        Callback(Some(Rc::new(move |arg| {
+            crate::runtime::rt().contain(made_at, || (f.borrow_mut())(arg));
+        })))
     }
 }
 
