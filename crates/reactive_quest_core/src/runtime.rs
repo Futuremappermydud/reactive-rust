@@ -7,10 +7,12 @@ use slotmap::{SlotMap, new_key_type};
 use std::{
     any::Any,
     cell::{Cell, RefCell},
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     mem::take,
     panic::{AssertUnwindSafe, Location, catch_unwind},
     rc::Rc,
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    thread::{ThreadId, current},
 };
 
 /// The most rounds in one frame. What's left after that waits for the next frame.
@@ -61,12 +63,19 @@ struct Node {
     /// What read this in its last run.
     readers: BTreeSet<Key>,
     parent: Option<Key>,
-    children: Vec<Key>,
-    cleanups: Vec<Box<dyn FnOnce()>>,
+    /// What goes away with it, in the order it was made.
+    owned: BTreeMap<u64, Owned>,
 }
 
+enum Owned {
+    Node(Key),
+    Cleanup(Box<dyn FnOnce()>),
+}
+
+type Nodes = SlotMap<Key, Node>;
+
 pub(crate) struct Runtime {
-    nodes: RefCell<SlotMap<Key, Node>>,
+    nodes: RefCell<Nodes>,
     /// Never removed. Owns everything that's made outside of a scope or effect.
     root: Key,
     next_order: Cell<u64>,
@@ -76,21 +85,57 @@ pub(crate) struct Runtime {
     owner: Cell<Key>,
     /// The effects for the next round.
     queue: RefCell<BTreeSet<(u64, Key)>>,
-    in_frame: Cell<bool>,
+    /// Whether code is running that a frame could get in the way of, such as an effect.
+    busy: Cell<bool>,
     round: Cell<usize>,
-    /// The signals written during this frame, and the last round that did it.
-    written: RefCell<HashMap<Key, usize>>,
+    /// The signals written during this frame, by when they were made, and the last round that did
+    /// it.
+    written: RefCell<BTreeMap<u64, (Key, usize)>>,
     /// The panics since the last report.
     panics: RefCell<Vec<Panic>>,
+    /// The signals behind the globals.
+    globals: RefCell<HashMap<usize, Key>>,
+    inbox: Arc<Inbox>,
+}
+
+/// Changes from other threads, waiting for the next frame.
+#[derive(Default)]
+pub(crate) struct Inbox(Mutex<Vec<Change>>);
+
+/// The line that made the signal, and what to do.
+type Change = (Line, Box<dyn FnOnce() + Send>);
+
+/// The thread that `claim_thread` picked.
+static CLAIMED: OnceLock<ThreadId> = OnceLock::new();
+
+/// Makes the current thread the only one where signals work, for as long as the mod runs.
+///
+/// Using a signal on another thread panics from then on. Without this, every thread has signals of
+/// its own, so that tests can run at the same time. Call it before anything else, because a thread
+/// that has already used signals keeps its own.
+#[track_caller]
+pub fn claim_thread() {
+    let claimed = *CLAIMED.get_or_init(|| current().id());
+    assert!(claimed == current().id(), "another thread is already the main thread");
 }
 
 /// This thread's table, made on first use.
+#[track_caller]
 pub(crate) fn rt() -> &'static Runtime {
     thread_local! {
         // Never freed, because a value that's dropped when the thread ends may still use signals.
-        static RT: &'static Runtime = Box::leak(Box::new(Runtime::new()));
+        static RT: Option<&'static Runtime> = CLAIMED
+            .get()
+            .is_none_or(|&claimed| claimed == current().id())
+            .then(|| &*Box::leak(Box::new(Runtime::new())));
     }
-    RT.with(|rt| *rt)
+    let Some(rt) = RT.with(|rt| *rt) else {
+        panic!(
+            "signals only work on the main thread. Call `.remote()` there, and use what it returns \
+             on this thread"
+        )
+    };
+    rt
 }
 
 impl Runtime {
@@ -104,22 +149,29 @@ impl Runtime {
             reader: Cell::new(None),
             owner: Cell::new(root),
             queue: RefCell::default(),
-            in_frame: Cell::new(false),
+            busy: Cell::new(false),
             round: Cell::new(0),
             written: RefCell::default(),
             panics: RefCell::default(),
+            globals: RefCell::default(),
+            inbox: Arc::default(),
         }
     }
 
     #[track_caller]
     pub fn add(&self, kind: Kind, made_at: Line, value: Option<Rc<dyn Any>>, parent: Key) -> Key {
-        let order = self.next_order.get();
-        self.next_order.set(order + 1);
+        let order = self.next_order();
         let mut nodes = self.nodes.borrow_mut();
         assert!(nodes.contains_key(parent), "{OWNER_GONE}");
         let key = nodes.insert(Node::new(kind, made_at, order, value, Some(parent)));
-        nodes[parent].children.push(key);
+        nodes[parent].owned.insert(order, Owned::Node(key));
         key
+    }
+
+    fn next_order(&self) -> u64 {
+        let order = self.next_order.get();
+        self.next_order.set(order + 1);
+        order
     }
 
     /// Sets what an effect or a derived value does when it runs.
@@ -132,7 +184,26 @@ impl Runtime {
     pub fn on_cleanup(&self, f: Box<dyn FnOnce()>) {
         let mut nodes = self.nodes.borrow_mut();
         let Some(owner) = nodes.get_mut(self.owner.get()) else { panic!("{OWNER_GONE}") };
-        owner.cleanups.push(f);
+        owner.owned.insert(self.next_order(), Owned::Cleanup(f));
+    }
+
+    /// The signal behind a global. The first time, it's made with the value from `init`.
+    pub fn global(&self, id: usize, made_at: Line, init: impl FnOnce() -> Rc<dyn Any>) -> Key {
+        if let Some(&key) = self.globals.borrow().get(&id) {
+            return key;
+        }
+        let value = self.busy(|| self.within(None, self.root, init));
+        let key = self.add(Kind::Signal, made_at, Some(value), self.root);
+        self.globals.borrow_mut().insert(id, key);
+        key
+    }
+
+    pub fn inbox(&self) -> Arc<Inbox> {
+        self.inbox.clone()
+    }
+
+    pub fn exists(&self, key: Key) -> bool {
+        self.nodes.borrow().contains_key(key)
     }
 
     /// What the things that are made now belong to.
@@ -162,6 +233,13 @@ impl Runtime {
         f()
     }
 
+    /// Runs `f`, and has frames wait until it's done.
+    pub fn busy<R>(&self, f: impl FnOnce() -> R) -> R {
+        let before = self.busy.replace(true);
+        let _restore = AtEnd(|| self.busy.set(before));
+        f()
+    }
+
     /// Makes whatever is running now follow `source`.
     pub fn track(&self, source: Key) {
         let Some(reader) = self.reader.get() else { return };
@@ -170,8 +248,14 @@ impl Runtime {
         if !nodes.contains_key(reader) {
             return;
         }
-        if nodes.get_mut(source).is_some_and(|source| source.readers.insert(reader)) {
+        let Some(node) = nodes.get_mut(source) else { return };
+        let up_to_date = node.state == State::Clean;
+        if node.readers.insert(reader) {
             nodes[reader].sources.push(source);
+        }
+        // A derived value that changes a signal after reading it is out of date right away.
+        if !up_to_date {
+            self.mark(&mut nodes, vec![(reader, State::Check)]);
         }
     }
 
@@ -180,10 +264,16 @@ impl Runtime {
     pub fn changed(&self, key: Key) {
         let mut nodes = self.nodes.borrow_mut();
         let Some(node) = nodes.get(key) else { return };
-        if self.in_frame.get() && node.kind == Kind::Signal {
-            self.written.borrow_mut().insert(key, self.round.get());
+        if self.busy.get() && node.kind == Kind::Signal {
+            self.written.borrow_mut().insert(node.order, (key, self.round.get()));
         }
-        let mut todo: Vec<_> = node.readers.iter().map(|&reader| (reader, State::Dirty)).collect();
+        let readers = node.readers.iter().map(|&reader| (reader, State::Dirty)).collect();
+        self.mark(&mut nodes, readers);
+    }
+
+    /// Stops at what's already marked, so whatever reads something that's marked must be marked
+    /// too. Otherwise it would never hear of a change again.
+    fn mark(&self, nodes: &mut Nodes, mut todo: Vec<(Key, State)>) {
         while let Some((key, state)) = todo.pop() {
             let Some(node) = nodes.get_mut(key) else { continue };
             if node.state >= state {
@@ -202,17 +292,18 @@ impl Runtime {
 
     /// Brings something up to date. Returns whether it ran.
     pub fn refresh(&self, key: Key) -> bool {
+        let mut must_run = self.state(key) == State::Dirty;
         if self.state(key) == State::Check {
-            // In the order it read them. One that comes out different marks this one `Dirty`.
             let sources = self.nodes.borrow()[key].sources.clone();
-            for source in sources {
+            // In the order it read them. One that comes out different marks this one `Dirty`.
+            let mut different = |&source| {
                 self.refresh(source);
-                if self.state(key) == State::Dirty {
-                    break;
-                }
-            }
+                self.state(key) == State::Dirty
+            };
+            // One that changes a signal may put an earlier one out of date again.
+            let out_of_date = |&source| self.state(source) != State::Clean;
+            must_run = sources.iter().any(&mut different) || sources.iter().any(out_of_date);
         }
-        let must_run = self.state(key) == State::Dirty;
         self.set_state(key, State::Clean);
         if must_run {
             self.run(key);
@@ -225,46 +316,45 @@ impl Runtime {
         let Some(run) = self.nodes.borrow().get(key).and_then(|node| node.run.clone()) else {
             return;
         };
-        if self.within(Some(key), key, || run()) {
+        if self.busy(|| self.within(Some(key), key, || run())) {
             self.changed(key);
         }
     }
 
-    /// Forgets what something read, removes what it made and runs its cleanups, so that it can run
-    /// again or go away.
+    /// Forgets what something read and ends what it owns, so that it can run again.
     fn clear(&self, key: Key) {
-        let (made_at, children, cleanups) = {
-            let mut nodes = self.nodes.borrow_mut();
-            let Some(node) = nodes.get_mut(key) else { return };
-            let taken = (node.made_at, take(&mut node.children), take(&mut node.cleanups));
-            // Before anything else, or a cleanup that writes a signal could mark this one again.
-            for source in take(&mut node.sources) {
-                if let Some(source) = nodes.get_mut(source) {
-                    source.readers.remove(&key);
-                }
-            }
-            taken
-        };
-        for child in children.into_iter().rev() {
-            self.dispose(child);
-        }
-        for cleanup in cleanups.into_iter().rev() {
-            self.contain(made_at, || self.within(None, self.root, cleanup));
-        }
+        let mut nodes = self.nodes.borrow_mut();
+        // Before the cleanups, or one that writes a signal could mark this again.
+        unlink(&mut nodes, key);
+        let Some(node) = nodes.get_mut(key) else { return };
+        let (made_at, owned) = (node.made_at, take(&mut node.owned));
+        drop(nodes);
+        self.end(made_at, owned);
     }
 
-    /// Removes something, together with everything it made.
+    /// Removes something, together with everything it owns.
     pub fn dispose(&self, key: Key) {
-        self.clear(key);
-        let node = {
-            let mut nodes = self.nodes.borrow_mut();
-            let Some(node) = nodes.remove(key) else { return };
-            if let Some(parent) = node.parent.and_then(|parent| nodes.get_mut(parent)) {
-                parent.children.retain(|&child| child != key);
-            }
-            node
-        };
+        let mut nodes = self.nodes.borrow_mut();
+        unlink(&mut nodes, key);
+        // Before the cleanups, so that they can't add anything to it.
+        let Some(mut node) = nodes.remove(key) else { return };
+        if let Some(parent) = node.parent.and_then(|parent| nodes.get_mut(parent)) {
+            parent.owned.remove(&node.order);
+        }
+        drop(nodes);
+        self.end(node.made_at, take(&mut node.owned));
         self.contain(node.made_at, || drop(node));
+    }
+
+    /// Goes backwards, as Rust does with variables, so that a cleanup can still use everything that
+    /// was there when it was added.
+    fn end(&self, made_at: Line, owned: BTreeMap<u64, Owned>) {
+        for owned in owned.into_values().rev() {
+            match owned {
+                Owned::Node(key) => self.dispose(key),
+                Owned::Cleanup(f) => _ = self.contain(made_at, f),
+            }
+        }
     }
 
     /// Something that's gone counts as up to date.
@@ -278,9 +368,10 @@ impl Runtime {
         }
     }
 
-    /// Runs `f`. A panic goes into the next report instead of further up. Returns whether there
-    /// was one.
-    fn contain(&self, made_at: Line, f: impl FnOnce()) -> bool {
+    /// Runs `f` outside of whatever is running now. A panic goes into the next report instead of
+    /// further up. Returns whether there was one.
+    pub fn contain(&self, made_at: Line, f: impl FnOnce()) -> bool {
+        let f = || self.busy(|| self.within(None, self.root, f));
         let Err(panic) = catch_unwind(AssertUnwindSafe(f)) else { return false };
         self.panics.borrow_mut().push(Panic { made_at, message: message(&*panic) });
         true
@@ -288,7 +379,9 @@ impl Runtime {
 
     fn deliver(&self) -> FrameReport {
         let mut report = FrameReport::default();
-        self.round.set(0);
+        for (made_at, change) in self.inbox.take() {
+            self.contain(made_at, change);
+        }
         self.written.borrow_mut().clear();
         loop {
             let mut round = self.queue.take();
@@ -318,19 +411,40 @@ impl Runtime {
     /// Leaves the rest for the next frame.
     fn cut_off(&self, report: FrameReport, rest: BTreeSet<(u64, Key)>) -> FrameReport {
         self.queue.borrow_mut().extend(rest);
-        let nodes = self.nodes.borrow();
+        let (nodes, written) = (self.nodes.borrow(), self.written.borrow());
         // Only the last ten rounds. What changed earlier has settled since.
-        let mut unsettled: Vec<_> = self
-            .written
-            .borrow()
-            .iter()
-            .filter(|&(_, &round)| round + 10 > report.rounds)
-            .filter_map(|(&key, _)| nodes.get(key))
-            .map(|node| (node.order, node.made_at))
+        let unsettled = written
+            .values()
+            .filter(|&&(_, round)| round + 10 > report.rounds)
+            .filter_map(|&(key, _)| nodes.get(key))
+            .map(|node| node.made_at)
             .collect();
-        unsettled.sort_by_key(|&(order, _)| order);
-        let unsettled = unsettled.into_iter().map(|(_, made_at)| made_at).collect();
         FrameReport { cut_off: true, unsettled, ..report }
+    }
+}
+
+/// Makes something follow nothing.
+fn unlink(nodes: &mut Nodes, key: Key) {
+    let Some(node) = nodes.get_mut(key) else { return };
+    for source in take(&mut node.sources) {
+        if let Some(source) = nodes.get_mut(source) {
+            source.readers.remove(&key);
+        }
+    }
+}
+
+impl Inbox {
+    pub fn send(&self, made_at: Line, change: impl FnOnce() + Send + 'static) {
+        self.changes().push((made_at, Box::new(change)));
+    }
+
+    /// Everything that has arrived. Taken out as a whole, because a change may send another one.
+    fn take(&self) -> Vec<Change> {
+        take(&mut *self.changes())
+    }
+
+    fn changes(&self) -> MutexGuard<'_, Vec<Change>> {
+        self.0.lock().expect("nothing panics while it holds the lock")
     }
 }
 
@@ -357,8 +471,7 @@ impl Node {
             sources: Vec::new(),
             readers: BTreeSet::new(),
             parent,
-            children: Vec::new(),
-            cleanups: Vec::new(),
+            owned: BTreeMap::new(),
         }
     }
 }
@@ -390,23 +503,26 @@ pub struct Panic {
 /// Delivers every change since the last call, until nothing is left to do. Call it once per frame.
 ///
 /// Each effect that read a changed signal runs once per round, with the latest values. If that
-/// changes more signals, there's another round, up to [`MAX_ROUNDS`] and [`MAX_DELIVERIES`]. A call
-/// from inside a frame does nothing.
+/// changes more signals, there's another round, up to [`MAX_ROUNDS`] and [`MAX_DELIVERIES`].
+///
+/// A call from inside an effect, a cleanup or anything else that shouldn't be interrupted does
+/// nothing. The next one delivers its changes.
 pub fn frame() -> FrameReport {
     let rt = rt();
-    if rt.in_frame.replace(true) {
+    if rt.busy.get() {
         return FrameReport::default();
     }
-    let _done = AtEnd(|| rt.in_frame.set(false));
-    let mut report = rt.deliver();
+    let mut report = rt.busy(|| rt.deliver());
     report.panics = rt.panics.take();
     report
 }
 
-/// How many signals, derived values, effects and scopes exist on this thread, for tests.
+/// How much there is on this thread, for tests: signals, derived values, effects and scopes, the
+/// links between them, and what they own.
 #[doc(hidden)]
 pub fn live_count() -> usize {
-    rt().nodes.borrow().len() - 1
+    let nodes = rt().nodes.borrow();
+    nodes.values().map(|node| 1 + node.readers.len() + node.sources.len() + node.owned.len()).sum()
 }
 
 /// The text of a panic.

@@ -35,7 +35,7 @@ pub struct Signal<T: 'static> {
 pub fn signal<T: 'static>(value: T) -> Signal<T> {
     let (rt, made_at) = (rt(), Location::caller());
     let key = rt.add(Kind::Signal, made_at, Some(Rc::new(RefCell::new(value))), rt.owner());
-    Signal { key, made_at, kind: PhantomData }
+    Signal::from_key(key, made_at)
 }
 
 impl<T: 'static> Signal<T> {
@@ -99,13 +99,21 @@ impl<T: 'static> Signal<T> {
         effect::on_change(*self, f);
     }
 
+    pub(crate) fn from_key(key: Key, made_at: Line) -> Self {
+        Signal { key, made_at, kind: PhantomData }
+    }
+
+    pub(crate) fn parts(&self) -> (Key, Line) {
+        (self.key, self.made_at)
+    }
+
     #[track_caller]
     fn look<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         let cell = self.cell();
         let Ok(value) = cell.try_borrow() else {
             panic!("the signal made at {} was read while `update` was changing it", self.made_at)
         };
-        f(&value)
+        rt().busy(|| f(&value))
     }
 
     #[track_caller]
@@ -114,7 +122,7 @@ impl<T: 'static> Signal<T> {
         let Ok(mut value) = cell.try_borrow_mut() else {
             panic!("the signal made at {} was changed while `with` was reading it", self.made_at)
         };
-        f(&mut value)
+        rt().busy(|| f(&mut value))
     }
 
     #[track_caller]

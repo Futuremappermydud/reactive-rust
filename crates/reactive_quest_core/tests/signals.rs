@@ -21,6 +21,8 @@ fn works_like_a_value() {
     let (on, speed) = (signal(false), signal(1.5));
     on.toggle();
     assert!(on());
+    on.toggle();
+    assert!(!on());
     assert_eq!(format!("{name}: {count} at {speed:.2}x"), "Beat Saber: 9 at 1.50x");
 }
 

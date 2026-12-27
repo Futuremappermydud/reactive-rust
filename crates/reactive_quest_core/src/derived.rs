@@ -40,16 +40,17 @@ pub fn derived<T: PartialEq + 'static>(f: impl Fn() -> T + 'static) -> Derived<T
     let last = Rc::new(RefCell::new(None::<Outcome<T>>));
     let key = rt.add(Kind::Derived, made_at, Some(last.clone()), rt.owner());
     rt.set_run(key, move || {
-        let old = last.borrow().clone();
+        // Taken out, so that `f` can't read the value it's working out.
+        let old = last.take();
         let if_different = |new: Outcome<T>| (old.as_ref() != Some(&new)).then_some(new);
         // A panic is kept as a result, because letting it out would stop the readers from being
         // told. The comparison is in here too, because it runs the value's own `eq`.
         let new = catch_unwind(AssertUnwindSafe(|| if_different(Ok(Rc::new(f())))))
             .unwrap_or_else(|panic| if_different(Err(message(&*panic))));
         let changed = new.is_some();
-        if changed {
-            last.replace(new);
-        }
+        let (current, unused) = if changed { (new, old) } else { (old, new) };
+        last.replace(current);
+        rt.contain(made_at, || drop(unused));
         changed
     });
     Derived { key, made_at, kind: PhantomData }
@@ -94,18 +95,20 @@ impl<T: 'static> Derived<T> {
         let rt = rt();
         let last = rt.value::<Option<Outcome<T>>>(self.key, "derived value", self.made_at);
         rt.refresh(self.key);
+        // Cloned, so that nothing is borrowed while `f` runs.
+        let last = last.borrow().clone();
+        let Some(last) = last else {
+            panic!("the derived value made at {} reads itself", self.made_at)
+        };
         // After `refresh`, or a new result would mark whoever is asking for it right now. Before
         // a panic, or they'd never hear that it's over.
         if follow {
             rt.track(self.key);
         }
-        // Cloned, so that nothing is borrowed while `f` runs.
-        let last = last.borrow().clone();
         match last {
-            Some(Ok(value)) => f(&value),
+            Ok(value) => f(&value),
             // Doesn't go through the panic hook, which has seen this one already.
-            Some(Err(message)) => resume_unwind(Box::new(message)),
-            None => panic!("the derived value made at {} reads itself", self.made_at),
+            Err(message) => resume_unwind(Box::new(message)),
         }
     }
 }

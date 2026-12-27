@@ -64,6 +64,7 @@ fn an_effect_can_remove_its_own_scope() {
         effect(move || {
             if n() == 1 {
                 own.take().unwrap().dispose();
+                read(n()); // still works, but there's nothing left to follow it
                 log.push("closed")
             }
         })
@@ -158,20 +159,25 @@ fn a_cleanup_does_not_run_its_own_effect_again() {
 
 #[test]
 fn a_cleanup_follows_nothing_and_what_it_makes_stays() {
-    let (n, other) = (signal(0), signal(0));
+    let (log, n, other, close) = (Log::new(), signal(0), signal(0), signal(false));
+    let cleanup = move || {
+        other();
+        effect(move || log.push(n()));
+    };
+    let slot = Cell::new(Some(Scope::new(|| on_cleanup(cleanup)).0));
     effect(move || {
-        n();
-        on_cleanup(move || {
-            other();
-            effect(move || read(n()));
-        });
+        if close() {
+            slot.take().unwrap().dispose()
+        }
     });
-    let before = live_count();
-    n.set(1);
+    close.set(true);
     frame();
-    assert_eq!(live_count(), before + 1);
     other.set(1);
     assert_eq!(frame().deliveries, 0);
+    close.set(false);
+    n.set(1);
+    frame();
+    assert_eq!(log.take(), [0, 1]);
 }
 
 #[test]
@@ -188,4 +194,60 @@ fn a_scope_that_panics_while_it_is_built_is_gone() {
     n.set(1);
     frame();
     assert_eq!(log.take(), [0]);
+}
+
+#[test]
+fn a_cleanup_can_use_what_its_scope_made() {
+    let log = Log::new();
+    let (scope, _) = Scope::new(|| {
+        let volume = signal(5);
+        let double = derived(move || volume() * 2);
+        on_cleanup(move || log.push((volume(), double())));
+    });
+    scope.dispose();
+    assert!(frame().panics.is_empty());
+    assert_eq!(log.take(), [(5, 10)]);
+}
+
+#[test]
+fn nothing_can_be_added_to_a_scope_that_is_going_away() {
+    let slot = Rc::new(Cell::new(None::<Scope>));
+    let own = slot.clone();
+    let before = live_count();
+    let (outer, inner) = Scope::new(|| {
+        Scope::new(|| on_cleanup(move || own.take().unwrap().run(|| read(signal(1))))).0
+    });
+    slot.set(Some(inner));
+    outer.dispose();
+    assert_eq!(live_count(), before);
+    assert!(frame().panics[0].message.contains("is gone"));
+}
+
+#[test]
+fn a_dropped_value_follows_nothing() {
+    struct Handle(Signal<i32>);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            read(self.0())
+        }
+    }
+    let (close, other) = (signal(false), signal(0));
+    let slot = Cell::new(Some(Scope::new(|| signal(Handle(other))).0));
+    effect(move || {
+        if close() {
+            slot.take().unwrap().dispose()
+        }
+    });
+    close.set(true);
+    frame();
+    other.set(1);
+    assert_eq!(frame().deliveries, 0);
+}
+
+#[test]
+fn an_effect_does_not_follow_what_a_scope_in_it_reads() {
+    let n = signal(0);
+    effect(move || read(Scope::new(|| n() * 2)));
+    n.set(1);
+    assert_eq!(frame().deliveries, 0);
 }

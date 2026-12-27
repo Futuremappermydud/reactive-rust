@@ -36,7 +36,8 @@ impl Scope {
 
 /// Calls `f` when the scope it's called in ends, or before the effect it's called in runs again.
 ///
-/// `f` runs outside of both: it follows nothing, and what it makes stays.
+/// `f` can still use everything that was made before this call. It follows nothing, and what it
+/// makes stays.
 #[track_caller]
 pub fn on_cleanup(f: impl FnOnce() + 'static) {
     rt().on_cleanup(Box::new(f));

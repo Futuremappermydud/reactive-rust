@@ -1,6 +1,9 @@
 mod common;
 use common::{Log, read};
-use reactive_quest_core::{effect, frame, live_count, signal, untracked};
+use reactive_quest_core::{
+    Global, Scope, derived, effect, frame, global, live_count, on_cleanup, signal, untracked,
+};
+use std::panic::panic_any;
 
 #[test]
 fn runs_at_once_then_once_per_frame() {
@@ -86,6 +89,7 @@ fn an_effect_replaces_what_it_made() {
     effect(move || {
         let o = outer();
         effect(move || log.push((o, inner())));
+        untracked(|| effect(move || read(inner())));
     });
     let before = live_count();
     outer.set(1);
@@ -125,7 +129,7 @@ fn a_panic_stays_in_its_effect() {
     n.set(1);
     let report = frame();
     assert_eq!(log.take(), ["second"]);
-    assert_eq!(report.panics.len(), 1);
+    assert_eq!((report.deliveries, report.panics.len()), (2, 1));
     assert_eq!(report.panics[0].message, "one is not allowed");
     assert!(report.panics[0].made_at.file().ends_with("effects.rs"));
     n.set(2);
@@ -144,4 +148,66 @@ fn a_frame_inside_a_frame_does_nothing() {
     n.set(1);
     assert_eq!(frame().deliveries, 2);
     assert_eq!(log.take(), [0, 0]);
+}
+
+#[test]
+fn a_frame_inside_running_code_waits_for_the_next_one() {
+    static FIRST: Global<usize> = global(|| frame().deliveries);
+    struct Handle(fn() -> usize);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            assert_eq!((self.0)(), 0)
+        }
+    }
+    let (log, n) = (Log::new(), signal(0));
+    effect(move || log.push(n()));
+    let nested = || assert_eq!(frame().deliveries, 0);
+    let places: [(&str, &dyn Fn()); 7] = [
+        ("effect", &|| effect(nested)),
+        ("derived", &|| derived(nested)()),
+        ("with", &|| signal(0).with(|_| nested())),
+        ("update", &|| signal(0).update(|_| nested())),
+        ("cleanup", &|| Scope::new(|| on_cleanup(nested)).0.dispose()),
+        ("drop", &|| Scope::new(|| signal(Handle(|| frame().deliveries))).0.dispose()),
+        ("global", &|| assert_eq!(FIRST(), 0)),
+    ];
+    for (place, run) in places {
+        n.update(|n| *n += 1);
+        run();
+        let report = frame();
+        assert_eq!((report.deliveries, report.panics.len()), (1, 0), "{place}");
+    }
+    assert_eq!(log.take(), [0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn an_effect_is_not_started_again_while_it_runs() {
+    let (log, n) = (Log::new(), signal(0));
+    effect(move || {
+        log.push(n());
+        if n() == 0 {
+            n.set(1);
+            frame(); // the game calls it from in here
+        }
+    });
+    assert_eq!(log.take(), [0]);
+    assert!(frame().panics.is_empty());
+    n.set(2);
+    frame();
+    assert_eq!(log.take(), [1, 2]);
+}
+
+#[test]
+fn a_panic_leaves_nothing_running() {
+    let (n, other) = (signal(0), signal(0));
+    effect(move || {
+        if n() == 1 {
+            panic_any(5)
+        }
+    });
+    n.set(1);
+    assert_eq!(frame().panics[0].message, "a panic without a message");
+    other();
+    other.set(1);
+    assert_eq!(frame().deliveries, 0);
 }

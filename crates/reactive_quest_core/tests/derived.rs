@@ -132,3 +132,71 @@ fn the_same_panic_again_is_no_change() {
     other.set(1);
     assert_eq!(frame().deliveries, 0);
 }
+
+#[test]
+fn reading_itself_later_on_says_so_too() {
+    let (log, n, slot) = (Log::new(), signal(0), Rc::new(Cell::new(None::<Derived<i32>>)));
+    let own = slot.clone();
+    let value = derived(move || if n() == 1 { own.get().unwrap()() } else { n() });
+    slot.set(Some(value));
+    effect(move || log.push(value()));
+    n.set(1);
+    assert!(frame().panics[0].message.contains("reads itself"));
+    n.set(2);
+    frame();
+    assert_eq!(log.take(), [0, 2]);
+}
+
+#[test]
+fn may_change_a_signal_that_it_read() {
+    let (log, page, pages) = (Log::new(), signal(5), signal(3));
+    let shown = derived(move || {
+        if page() >= pages() {
+            page.set(0)
+        }
+        page()
+    });
+    effect(move || log.push(shown()));
+    page.set(2);
+    frame();
+    pages.set(1);
+    frame();
+    assert_eq!(log.take(), [0, 2, 0]);
+}
+
+#[test]
+fn may_change_a_signal_that_another_one_read() {
+    let (log, n, reset) = (Log::new(), signal(5), signal(false));
+    let first = derived(move || n() * 10);
+    let second = derived(move || {
+        if reset() {
+            n.set(0)
+        }
+    });
+    effect(move || log.push((first(), second()).0));
+    reset.set(true);
+    frame();
+    reset.set(false);
+    n.set(2);
+    frame();
+    assert_eq!(log.take(), [50, 0, 20]);
+}
+
+#[test]
+fn an_old_value_that_panics_when_it_drops_stops_nobody() {
+    #[derive(Clone, PartialEq)]
+    struct Bad(i32);
+    impl Drop for Bad {
+        fn drop(&mut self) {
+            assert!(self.0 != 1, "one")
+        }
+    }
+    let (log, n) = (Log::new(), signal(1));
+    let bad = derived(move || Bad(n()));
+    effect(move || log.push(bad.with(|b| b.0)));
+    n.set(2);
+    assert_eq!(frame().panics[0].message, "one");
+    n.set(3);
+    frame();
+    assert_eq!(log.take(), [1, 2, 3]);
+}
