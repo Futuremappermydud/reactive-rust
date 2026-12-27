@@ -22,7 +22,10 @@ struct Str {
 }
 impl Str {
     fn new(s: &str) -> Self {
-        Str { ptr: s.as_ptr(), len: s.len() }
+        Str {
+            ptr: s.as_ptr(),
+            len: s.len(),
+        }
     }
 }
 
@@ -80,7 +83,12 @@ unsafe extern "C" fn copy(o: *const Object) -> *mut Object {
     unsafe { Object::boxed((*(*o).callback).clone()) }
 }
 unsafe extern "C" fn copy_to(o: *const Object, to: *mut Object) {
-    unsafe { to.write(Object { methods: (*o).methods, callback: (*o).callback.clone() }) }
+    unsafe {
+        to.write(Object {
+            methods: (*o).methods,
+            callback: (*o).callback.clone(),
+        })
+    }
 }
 unsafe extern "C" fn call(o: *mut Object) {
     unsafe { ((*o).callback)() }
@@ -93,7 +101,10 @@ unsafe extern "C" fn target_type(_: *const Object) -> *const c_void {
 }
 impl Object {
     fn boxed(f: Rc<dyn Fn()>) -> *mut Object {
-        Box::into_raw(Box::new(Object { methods: &TABLE.methods, callback: ManuallyDrop::new(f) }))
+        Box::into_raw(Box::new(Object {
+            methods: &TABLE.methods,
+            callback: ManuallyDrop::new(f),
+        }))
     }
 }
 
@@ -106,17 +117,26 @@ struct Function {
 const _: () = assert!(size_of::<Function>() == 48 && offset_of!(Function, object) == 32);
 impl Function {
     fn new(f: Rc<dyn Fn()>) -> Self {
-        Function { inline: [0; 4], object: Object::boxed(f) }
+        Function {
+            inline: [0; 4],
+            object: Object::boxed(f),
+        }
     }
 }
 impl Drop for Function {
     /// In C++ the caller destroys its arguments, whatever the function left in them.
     fn drop(&mut self) {
-        let Some(object) = ptr::NonNull::new(self.object) else { return };
+        let Some(object) = ptr::NonNull::new(self.object) else {
+            return;
+        };
         let inside = ptr::eq(self.object.cast(), &self.inline);
         unsafe {
             let m = *object.cast::<&Methods>().as_ptr();
-            if inside { (m.destroy)(self.object) } else { (m.destroy_and_free)(self.object) }
+            if inside {
+                (m.destroy)(self.object)
+            } else {
+                (m.destroy_and_free)(self.object)
+            }
         }
     }
 }

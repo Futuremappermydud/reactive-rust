@@ -16,7 +16,7 @@ use std::{
     cell::{Cell, RefCell},
     ptr,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Clone)]
 pub struct View {
@@ -35,23 +35,32 @@ thread_local! {
 }
 
 pub fn install() {
-    installed("HandleScreenSystemBackButtonWasPressed", back_button.install());
+    installed(
+        "HandleScreenSystemBackButtonWasPressed",
+        back_button.install(),
+    );
 }
 
 /// The view, unless it was never built or the game destroyed it.
 pub fn current() -> Option<View> {
-    VIEW.with_borrow(|view| view.clone()).filter(|view| view.screen.is_awake())
+    VIEW.with_borrow(|view| view.clone())
+        .filter(|view| view.screen.is_awake())
 }
 
 /// Whether it's the one on our box.
 pub fn owns(trigger: &EventTrigger) -> bool {
     VIEW.with_borrow(|view| {
-        view.as_ref().is_some_and(|view| ptr::eq(view.target.as_gc().get_pointer(), trigger))
+        view.as_ref()
+            .is_some_and(|view| ptr::eq(view.target.as_gc().get_pointer(), trigger))
     })
 }
 
 pub fn cs_type<T: Type>() -> Gc<System::Type> {
-    Gc::from(ptr::from_ref(T::class().ty().reflection_object()).cast_mut().cast::<System::Type>())
+    Gc::from(
+        ptr::from_ref(T::class().ty().reflection_object())
+            .cast_mut()
+            .cast::<System::Type>(),
+    )
 }
 
 pub fn add<T: RefType>(mut object: Gc<GameObject>) -> Game<Gc<T>> {
@@ -65,10 +74,14 @@ pub fn label(parent: Gc<Transform>, text: &str) -> Game<Gc<CurvedTextMeshPro>> {
     let mut label = add::<CurvedTextMeshPro>(object)?;
     label.set_font(bsml::font())?;
     label.set_fontSharedMaterial(bsml::font_material())?;
-    label.get_rectTransform()?.SetParent__cordl_bool1(parent, false)?;
+    label
+        .get_rectTransform()?
+        .SetParent__cordl_bool1(parent, false)?;
     label.set_text(Il2CppString::new(text))?;
     label.set_fontSize(4.0)?;
-    label.get_rectTransform()?.set_sizeDelta(Vector2 { x: 60.0, y: 8.0 })?;
+    label
+        .get_rectTransform()?
+        .set_sizeDelta(Vector2 { x: 60.0, y: 8.0 })?;
     object.SetActive(true)?;
     Ok(label)
 }
@@ -77,13 +90,24 @@ fn build() -> Game<View> {
     let mut screen = bsml::view_controller();
     let parent = screen.get_transform()?;
     let mut label = label(parent, "Reactive proof")?;
-    label.get_rectTransform()?.set_anchoredPosition(Vector2 { x: 0.0, y: 25.0 })?;
+    label
+        .get_rectTransform()?
+        .set_anchoredPosition(Vector2 { x: 0.0, y: 25.0 })?;
     let object = GameObject::New_Il2CppString0(Il2CppString::new("ProofBox"))?;
     let mut image = add::<ImageView>(object)?;
-    image.get_rectTransform()?.SetParent__cordl_bool1(parent, false)?;
-    image.get_rectTransform()?.set_sizeDelta(Vector2 { x: 40.0, y: 20.0 })?;
+    image
+        .get_rectTransform()?
+        .SetParent__cordl_bool1(parent, false)?;
+    image
+        .get_rectTransform()?
+        .set_sizeDelta(Vector2 { x: 40.0, y: 20.0 })?;
     image.set_material(bsml::no_glow_material())?;
-    image.set_color(Color { r: 0.2, g: 0.5, b: 1.0, a: 1.0 })?;
+    image.set_color(Color {
+        r: 0.2,
+        g: 0.5,
+        b: 1.0,
+        a: 1.0,
+    })?;
     let target = add::<EventTrigger>(object)?;
     input::replace_table();
     info!("view built");
@@ -96,19 +120,32 @@ fn build() -> Game<View> {
     })
 }
 
-/// Does nothing if it's already open.
+/// Does nothing if it's already open or a transition is under way.
 pub fn open() -> Game {
+    let main = bsml::main_flow_coordinator();
+    if main.is_null() {
+        warn!("open: main flow coordinator is not available yet");
+        return Ok(());
+    }
+    let main = main.into_safe_ptr();
+    if !main.is_awake() {
+        warn!("open: main flow coordinator is not awake");
+        return Ok(());
+    }
     let view = match current() {
         Some(view) => view,
         None => build()?,
     };
-    let screen = view.screen.as_gc();
+    let mut screen = view.screen.as_gc();
     let shown = view.shown_by.as_ref().is_some_and(|flow| flow.is_awake());
     VIEW.set(Some(view));
     if shown {
         return Ok(());
     }
-    let mut flow = bsml::main_flow_coordinator().YoungestChildFlowCoordinatorOrSelf()?;
+    let mut flow = main.as_gc().YoungestChildFlowCoordinatorOrSelf()?;
+    if flow.get_isInTransition()? || screen.get_isInTransition()? {
+        return Ok(());
+    }
     flow.PresentViewController(screen, Gc::null(), Direction::Horizontal, false)?;
     // Only now, so that a failed attempt can be repeated.
     let shown_by = Some(flow.into_safe_ptr());
@@ -119,12 +156,18 @@ pub fn open() -> Game {
     Ok(())
 }
 
-/// Does nothing if it isn't open.
+/// Does nothing if it isn't open or a transition is under way.
 pub fn close() -> Game {
     let Some(view) = current() else { return Ok(()) };
-    let Some(flow) = view.shown_by.filter(|flow| flow.is_awake()) else { return Ok(()) };
-    let screen = view.screen.as_gc();
-    flow.as_gc().DismissViewController(screen, Direction::Horizontal, Gc::null(), false)?;
+    let Some(flow) = view.shown_by.filter(|flow| flow.is_awake()) else {
+        return Ok(());
+    };
+    let mut screen = view.screen.as_gc();
+    if flow.as_gc().get_isInTransition()? || screen.get_isInTransition()? {
+        return Ok(());
+    }
+    flow.as_gc()
+        .DismissViewController(screen, Direction::Horizontal, Gc::null(), false)?;
     VIEW.with_borrow_mut(|view| view.as_mut().expect("still there").shown_by = None);
     Ok(())
 }

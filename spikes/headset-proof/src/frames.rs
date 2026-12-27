@@ -28,7 +28,10 @@ pub fn install() {
 fn canvas_frame() {
     let start = Instant::now();
     guard("frame", step);
-    COUNT.set(Count { ours: COUNT.get().ours + start.elapsed(), ..COUNT.get() });
+    COUNT.set(Count {
+        ours: COUNT.get().ours + start.elapsed(),
+        ..COUNT.get()
+    });
     canvas_frame.original()
 }
 
@@ -43,16 +46,20 @@ fn step() -> Game {
     }
     c.last_frame = frame;
     if now >= c.next_log {
-        let scene = SceneManager::GetActiveScene()?.get_name()?;
+        let scene = SceneManager::GetActiveScene()
+            .and_then(|mut scene| scene.get_name())
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_else(|_| "<unknown>".into());
         let us = c.ours.as_secs_f64() * 1e6 / c.calls as f64;
         info!(
-            "frames scene={} calls={} skipped={} repeated={} us={us:.1}",
-            scene.to_string_lossy(),
-            c.calls,
-            c.skipped,
-            c.repeated
+            "frames scene={scene} calls={} skipped={} repeated={} us={us:.1}",
+            c.calls, c.skipped, c.repeated
         );
-        c = Count { last_frame: frame, next_log: now + 5.0, ..Count::default() };
+        c = Count {
+            last_frame: frame,
+            next_log: now + 5.0,
+            ..Count::default()
+        };
     }
     COUNT.set(c);
     view::tick(now)

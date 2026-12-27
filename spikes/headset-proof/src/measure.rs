@@ -14,7 +14,10 @@ fn time(what: &str, mut f: impl FnMut() -> Game) -> Game {
     }
     let first = ms.remove(0);
     ms.sort_by(f64::total_cmp);
-    info!("measure: {what}: first {first:.3} ms, median {:.3} ms", ms[2]);
+    info!(
+        "measure: {what}: first {first:.3} ms, median {:.3} ms",
+        ms[2]
+    );
     Ok(())
 }
 
@@ -25,13 +28,21 @@ pub fn run() -> Game {
     let mut rect = image.get_rectTransform()?;
     time("1,000 position writes", || {
         for i in 0..1000 {
-            rect.set_anchoredPosition(Vector2 { x: (i % 7) as f32 * 0.1, y: 0.0 })?;
+            rect.set_anchoredPosition(Vector2 {
+                x: (i % 7) as f32 * 0.1,
+                y: 0.0,
+            })?;
         }
         Ok(())
     })?;
     time("1,000 color writes", || {
         for i in 0..1000 {
-            image.set_color(Color { r: (i % 7) as f32 * 0.1, g: 0.5, b: 1.0, a: 1.0 })?;
+            image.set_color(Color {
+                r: (i % 7) as f32 * 0.1,
+                g: 0.5,
+                b: 1.0,
+                a: 1.0,
+            })?;
         }
         Ok(())
     })?;

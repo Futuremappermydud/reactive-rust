@@ -32,10 +32,16 @@ extern "C" fn late_load() {
         view::install();
         input::install();
         bsml::menu_button("Proof: open", "Opens the test view", view::open);
-        bsml::menu_button("Proof: 20 rounds", "Opens and closes it 20 times", view::start_rounds);
+        bsml::menu_button(
+            "Proof: 20 rounds",
+            "Opens and closes it 20 times",
+            view::start_rounds,
+        );
         bsml::menu_button("Proof: measure", "Writes timings to the log", measure::run);
         bsml::menu_button("Proof: restart", "Restarts the menu", view::restart_game);
-        bsml::menu_button("Proof: panic", "The game has to survive this", || panic!("on purpose"));
+        bsml::menu_button("Proof: panic", "The game has to survive this", || {
+            panic!("on purpose")
+        });
         info!("loaded");
         Ok(())
     });
