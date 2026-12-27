@@ -17,7 +17,15 @@ static LINE: Mutex<String> = Mutex::new(String::new());
 #[test]
 fn panics_point_at_the_line_that_caused_them() {
     let mut lines = vec![];
-    set_hook(Box::new(|info| *LINE.lock().unwrap() = info.location().unwrap().to_string()));
+    let main = std::thread::current().id();
+    set_hook(Box::new(move |info| {
+        // A panic hook that touches signals on the main thread must not double-panic on a held
+        // table borrow.
+        if std::thread::current().id() == main {
+            let _ = SPEED.peek();
+        }
+        *LINE.lock().unwrap() = info.location().unwrap().to_string();
+    }));
     let (scope, (count, on, double, inner)) =
         Scope::new(|| (signal(1), signal(true), derived(|| 2), Scope::new(|| ()).0));
     scope.dispose();

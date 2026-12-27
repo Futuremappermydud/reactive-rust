@@ -1,6 +1,8 @@
 mod common;
 use common::{Log, panic_message, read};
-use reactive_quest_core::{Scope, Signal, derived, effect, frame, live_count, on_cleanup, signal};
+use reactive_quest_core::{
+    Derived, Scope, Signal, derived, effect, frame, live_count, on_cleanup, signal,
+};
 use std::{cell::Cell, rc::Rc};
 
 #[test]
@@ -250,4 +252,51 @@ fn an_effect_does_not_follow_what_a_scope_in_it_reads() {
     effect(move || read(Scope::new(|| n() * 2)));
     n.set(1);
     assert_eq!(frame().deliveries, 0);
+}
+
+#[test]
+fn a_cleanup_gets_the_value_from_before_the_change() {
+    let (log, song, slot) = (Log::new(), signal(1), Rc::new(Cell::new(None::<Derived<i32>>)));
+    let title = slot.clone();
+    let selected = derived(move || {
+        let title = title.clone();
+        on_cleanup(move || log.push(title.get().unwrap()()));
+        song()
+    });
+    let title = derived(move || selected() * 10);
+    slot.set(Some(title));
+    effect(move || read(title()));
+    song.set(2);
+    let panics = frame().panics;
+    assert!(panics.is_empty(), "{panics:?}");
+    assert_eq!(log.take(), [10]);
+}
+
+#[test]
+fn a_derived_that_removes_its_own_scope_drops_its_closure_inside_contain() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("closure dropped");
+        }
+    }
+    let (n, slot) = (signal(0), Rc::new(Cell::new(None::<Scope>)));
+    let own = slot.clone();
+    let (scope, d) = Scope::new(|| {
+        let guard = PanicsOnDrop;
+        derived(move || {
+            let _ = &guard;
+            if n() == 1 {
+                own.take().unwrap().dispose();
+            }
+            n()
+        })
+    });
+    slot.set(Some(scope));
+    read(d());
+    n.set(1);
+    read(d());
+    let report = frame();
+    assert_eq!(report.panics.len(), 1);
+    assert_eq!(report.panics[0].message, "closure dropped");
 }

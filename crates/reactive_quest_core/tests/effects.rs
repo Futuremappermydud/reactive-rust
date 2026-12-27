@@ -211,3 +211,54 @@ fn a_panic_leaves_nothing_running() {
     other.set(1);
     assert_eq!(frame().deliveries, 0);
 }
+
+#[test]
+fn an_effect_does_not_run_when_its_owner_is_about_to_remove_it() {
+    let (log, songs, picked) = (Log::new(), signal(vec![10, 20, 30]), signal(Some(2)));
+    songs.on_change(move |_| picked.set(None));
+    effect(move || {
+        if let Some(index) = picked() {
+            effect(move || log.push(songs.with(|songs| songs[index])));
+        }
+    });
+    songs.update(|songs| songs.truncate(1));
+    let panics = frame().panics;
+    assert!(panics.is_empty(), "{panics:?}");
+    assert_eq!(log.take(), [30]);
+}
+
+#[test]
+fn an_effect_does_not_run_when_the_value_that_made_it_is_out_of_date() {
+    let (log, songs, picked) = (Log::new(), signal(vec![10, 20, 30]), signal(Some(2)));
+    let view = derived(move || {
+        if let Some(index) = picked() {
+            effect(move || log.push(songs.with(|songs| songs[index])));
+        }
+    });
+    view.peek(); // so that the effect in there is older than the one that reads `view`
+    effect(view);
+    songs.update(|songs| songs.truncate(1));
+    picked.set(None);
+    let panics = frame().panics;
+    assert!(panics.is_empty(), "{panics:?}");
+    assert_eq!(log.take(), [30]);
+}
+
+#[test]
+fn a_panic_payload_that_panics_on_drop_does_not_crash_frame() {
+    struct BadPayload;
+    impl Drop for BadPayload {
+        fn drop(&mut self) {
+            panic!("dropping payload");
+        }
+    }
+    let n = signal(0);
+    effect(move || {
+        if n() == 1 {
+            panic_any(BadPayload);
+        }
+    });
+    n.set(1);
+    let report = frame();
+    assert_eq!(report.panics.len(), 1);
+}

@@ -1,13 +1,14 @@
 use crate::{
     effect,
     runtime::{Key, Kind, Line, rt},
+    scope::untracked,
 };
 use std::{
     cell::RefCell,
     marker::PhantomData,
     mem::swap,
     ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign},
-    panic::Location,
+    panic::{AssertUnwindSafe, Location, catch_unwind, resume_unwind},
     rc::Rc,
 };
 
@@ -78,16 +79,32 @@ impl<T: 'static> Signal<T> {
             }
             changed
         });
+        // Drop the old (or unused) value without following what its `Drop` might read, and still
+        // tell readers if that `Drop` panics.
+        let dropped = catch_unwind(AssertUnwindSafe(|| untracked(|| drop(value))));
         if changed {
             rt().changed(self.key);
+        }
+        if let Err(panic) = dropped {
+            resume_unwind(panic);
         }
     }
 
     /// Changes the value in place. This always counts as a change.
     #[track_caller]
     pub fn update(&self, f: impl FnOnce(&mut T)) {
-        self.change(f);
+        let cell = self.cell();
+        let Ok(mut value) = cell.try_borrow_mut() else {
+            self.borrow_conflict(&cell);
+        };
+        // Even if `f` panics halfway, the value may have changed, so tell readers after releasing
+        // the borrow. Never tell them if borrowing failed in the first place.
+        let result = catch_unwind(AssertUnwindSafe(|| rt().busy(|| f(&mut value))));
+        drop(value);
         rt().changed(self.key);
+        if let Err(panic) = result {
+            resume_unwind(panic);
+        }
     }
 
     /// Calls `f` with each new value, but not with the current one.
@@ -120,9 +137,18 @@ impl<T: 'static> Signal<T> {
     fn change<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         let cell = self.cell();
         let Ok(mut value) = cell.try_borrow_mut() else {
-            panic!("the signal made at {} was changed while `with` was reading it", self.made_at)
+            self.borrow_conflict(&cell);
         };
         rt().busy(|| f(&mut value))
+    }
+
+    #[track_caller]
+    fn borrow_conflict(&self, cell: &RefCell<T>) -> ! {
+        if cell.try_borrow().is_err() {
+            panic!("the signal made at {} was changed while `update` was changing it", self.made_at)
+        } else {
+            panic!("the signal made at {} was changed while `with` was reading it", self.made_at)
+        }
     }
 
     #[track_caller]

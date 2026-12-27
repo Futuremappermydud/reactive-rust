@@ -1,6 +1,6 @@
 mod common;
-use common::Log;
-use reactive_quest_core::{Global, Scope, Signal, effect, frame, global, signal};
+use common::{Log, panic_message, read};
+use reactive_quest_core::{Global, Scope, Signal, effect, frame, global, live_count, signal};
 
 static SPEED: Global<f32> = global(|| 1.0);
 static VOLUME: Global<f32> = global(|| 1.0);
@@ -69,4 +69,21 @@ fn signals_inside_it_outlive_the_scope_too() {
     let (scope, _) = Scope::new(|| INNER.signal());
     scope.dispose();
     assert_eq!(INNER()(), 5);
+}
+
+#[test]
+fn globals_that_need_each_other_first_say_so() {
+    static A: Global<i32> = global(|| B() + 1);
+    static B: Global<i32> = global(|| A() + 1);
+    assert!(panic_message(|| read(A())).contains("reads itself"));
+}
+
+#[test]
+#[allow(clippy::declare_interior_mutable_const, clippy::borrow_interior_mutable_const)]
+fn a_const_global_panics_and_leaves_nothing_behind() {
+    const BAD: Global<i32> = global(|| 1);
+    let before = live_count();
+    let msg = panic_message(|| read(BAD()));
+    assert!(msg.contains("const") && msg.contains("static"), "{msg}");
+    assert_eq!(live_count(), before);
 }

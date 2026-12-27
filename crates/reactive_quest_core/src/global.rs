@@ -49,6 +49,22 @@ pub const fn global<T: 'static>(init: fn() -> T) -> Global<T> {
     Global { init, made_at: Location::caller(), id: OnceLock::new() }
 }
 
+/// A `static` is never dropped. A `const` is, after every use.
+impl<T> Drop for Global<T> {
+    fn drop(&mut self) {
+        if let Some(&id) = self.id.get() {
+            rt().remove_global(id);
+            if !std::thread::panicking() {
+                panic!(
+                    "the global made at {} is a `const`, so every use gets a value of its own. \
+                     Make it a `static`",
+                    self.made_at
+                );
+            }
+        }
+    }
+}
+
 impl<T: 'static> Global<T> {
     /// The signal itself, for whatever takes one.
     #[track_caller]

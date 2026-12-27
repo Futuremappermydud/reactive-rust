@@ -200,3 +200,113 @@ fn an_old_value_that_panics_when_it_drops_stops_nobody() {
     frame();
     assert_eq!(log.take(), [1, 2, 3]);
 }
+
+#[test]
+fn values_that_read_each_other_say_so() {
+    let (log, n, slot) = (Log::new(), signal(0), Rc::new(Cell::new(None::<Derived<i32>>)));
+    let other = slot.clone();
+    let looping = derived(move || n() > 0);
+    let first = derived(move || if looping() { other.get().unwrap()() } else { n() });
+    let second = derived(first);
+    slot.set(Some(second));
+    effect(move || log.push(second()));
+    n.set(1);
+    let report = frame();
+    n.set(2);
+    frame();
+    assert!(report.panics[0].message.contains("reads itself"), "{report:?}");
+    n.set(-1);
+    frame();
+    assert_eq!(log.take(), [0, -1]);
+}
+
+#[test]
+fn a_value_that_changes_what_it_read_and_then_reads_itself_says_so() {
+    let (n, slot) = (signal(0), Rc::new(Cell::new(None::<Derived<i32>>)));
+    let own = slot.clone();
+    let value = derived(move || {
+        n.set(n() + 1);
+        own.get().unwrap()()
+    });
+    slot.set(Some(value));
+    assert!(panic_message(|| read(value())).contains("reads itself"));
+}
+
+#[test]
+fn a_loop_through_a_value_that_was_read_before_says_so() {
+    let (n, slot) = (signal(0), Rc::new(Cell::new(None::<Derived<i32>>)));
+    let other = slot.clone();
+    let first = derived(move || if n() > 0 { other.get().unwrap()() + 1 } else { 0 });
+    let second = derived(move || first() + 1);
+    slot.set(Some(second));
+    read(second());
+    effect(move || read(first()));
+    n.set(1);
+    let report = frame();
+    assert!(!report.cut_off, "{report:?}");
+    assert!(report.panics[0].message.contains("reads itself"), "{report:?}");
+}
+
+#[test]
+fn a_loop_that_is_over_is_forgotten() {
+    let (looping, slot) = (signal(true), Rc::new(Cell::new(None::<Derived<i32>>)));
+    let other = slot.clone();
+    let first = derived(move || if looping() { other.get().unwrap()() } else { 1 });
+    let second = derived(move || first() + 1);
+    slot.set(Some(second));
+    assert!(panic_message(|| read(first())).contains("reads itself"));
+    looping.set(false);
+    assert_eq!((first(), second()), (1, 2));
+}
+
+#[test]
+fn report_names_the_derived_value_that_panicked() {
+    let n = signal(1);
+    let (inverse, line) = (derived(move || 10 / n()), line!());
+    effect(move || read(inverse()));
+    n.set(0);
+    let report = frame();
+    assert_eq!(report.panics.len(), 1);
+    assert_eq!(report.panics[0].made_at.line(), line);
+}
+
+#[test]
+fn long_evaluated_chain_refreshes_without_stack_overflow() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let root = signal(0);
+            let mut cur = derived(move || root() + 1);
+            read(cur());
+            for _ in 1..2000 {
+                let prev = cur;
+                cur = derived(move || prev() + 1);
+                read(cur());
+            }
+            assert_eq!(cur(), 2000);
+            root.set(5);
+            assert_eq!(cur(), 2005);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn deep_uninitialized_chain_panics_instead_of_overflowing_the_stack() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let root = signal(0);
+            let mut cur = derived(move || root() + 1);
+            for _ in 1..2000 {
+                let prev = cur;
+                cur = derived(move || prev() + 1);
+            }
+            let msg = panic_message(|| read(cur()));
+            assert!(msg.contains("nested more than"), "{msg}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
