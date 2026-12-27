@@ -1,0 +1,33 @@
+[package]
+name = "reactive_proof"
+version = "0.0.1"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+quest_hook = { git = "https://github.com/QuestPackageManager/quest-hook-rs.git", default-features = false, features = ["il2cpp_v39", "flamingo", "util", "cache"] }
+scotland2_rs = { git = "https://github.com/QuestPackageManager/scotland2_rs.git", tag = "v0.2.7" }
+tracing = "0.1"
+
+[dependencies.bs_cordl]
+git = "https://github.com/QuestPackageManager/bs-cordl-rust.git"
+tag = "v4700.3.0"
+features = [
+    "derive_Clone",
+    "HMUI+CurvedTextMeshPro", "HMUI+FlowCoordinator", "HMUI+ImageView", "HMUI+ViewController",
+    "MenuTransitionsHelper", "TMPro+TMP_FontAsset", "TMPro+TMP_Text",
+    "UnityEngine+Canvas", "UnityEngine+Color", "UnityEngine+Component", "UnityEngine+GameObject", "UnityEngine+Material",
+    "UnityEngine+Object", "UnityEngine+RectTransform", "UnityEngine+Resources", "UnityEngine+Time", "UnityEngine+Transform",
+    "UnityEngine+Vector2", "UnityEngine+Vector3", "UnityEngine+UI+Graphic",
+    "UnityEngine+EventSystems+BaseEventData", "UnityEngine+EventSystems+EventTrigger", "UnityEngine+EventSystems+EventTriggerType",
+    "UnityEngine+EventSystems+PointerEventData", "UnityEngine+EventSystems+RaycastResult",
+    "UnityEngine+SceneManagement+Scene", "UnityEngine+SceneManagement+SceneManager",
+]
+
+[profile.release]
+panic = "unwind"
+
+# Keeps it out of the library's workspace
+[workspace]
