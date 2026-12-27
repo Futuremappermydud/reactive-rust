@@ -92,7 +92,7 @@ impl<T: 'static> Derived<T> {
     #[track_caller]
     fn read<R>(&self, follow: bool, f: impl FnOnce(&T) -> R) -> R {
         let rt = rt();
-        let last = rt.value::<Option<Outcome<T>>>(self.key).unwrap();
+        let last = rt.value::<Option<Outcome<T>>>(self.key, "derived value", self.made_at);
         rt.refresh(self.key);
         // After `refresh`, or a new result would mark whoever is asking for it right now. Before
         // a panic, or they'd never hear that it's over.

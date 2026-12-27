@@ -117,8 +117,9 @@ impl<T: 'static> Signal<T> {
         f(&mut value)
     }
 
+    #[track_caller]
     fn cell(&self) -> Rc<RefCell<T>> {
-        rt().value(self.key).unwrap()
+        rt().value(self.key, "signal", self.made_at)
     }
 }
 

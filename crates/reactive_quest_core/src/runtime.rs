@@ -17,6 +17,9 @@ new_key_type! {
     pub(crate) struct Key;
 }
 
+/// The message when something is made inside of something that's gone.
+const OWNER_GONE: &str = "the component this belongs to is gone";
+
 /// Where something was made, for messages.
 pub(crate) type Line = &'static Location<'static>;
 
@@ -54,10 +57,13 @@ struct Node {
     readers: BTreeSet<Key>,
     parent: Option<Key>,
     children: Vec<Key>,
+    cleanups: Vec<Box<dyn FnOnce()>>,
 }
 
 pub(crate) struct Runtime {
     nodes: RefCell<SlotMap<Key, Node>>,
+    /// Never removed. Owns everything that's made outside of a scope or effect.
+    root: Key,
     next_order: Cell<u64>,
     /// What follows the signals that are read now.
     reader: Cell<Option<Key>>,
@@ -82,10 +88,10 @@ pub(crate) fn rt() -> &'static Runtime {
 impl Runtime {
     fn new() -> Self {
         let mut nodes = SlotMap::with_key();
-        // Never removed. Owns everything that's made outside of an effect.
         let root = nodes.insert(Node::new(Kind::Scope, Location::caller(), 0, None, None));
         Runtime {
             nodes: RefCell::new(nodes),
+            root,
             next_order: Cell::new(1),
             reader: Cell::new(None),
             owner: Cell::new(root),
@@ -95,10 +101,12 @@ impl Runtime {
         }
     }
 
+    #[track_caller]
     pub fn add(&self, kind: Kind, made_at: Line, value: Option<Rc<dyn Any>>, parent: Key) -> Key {
         let order = self.next_order.get();
         self.next_order.set(order + 1);
         let mut nodes = self.nodes.borrow_mut();
+        assert!(nodes.contains_key(parent), "{OWNER_GONE}");
         let key = nodes.insert(Node::new(kind, made_at, order, value, Some(parent)));
         nodes[parent].children.push(key);
         key
@@ -109,14 +117,29 @@ impl Runtime {
         self.nodes.borrow_mut()[key].run = Some(Rc::new(run));
     }
 
+    /// Adds something to do before the current owner runs again or goes away.
+    #[track_caller]
+    pub fn on_cleanup(&self, f: Box<dyn FnOnce()>) {
+        let mut nodes = self.nodes.borrow_mut();
+        let Some(owner) = nodes.get_mut(self.owner.get()) else { panic!("{OWNER_GONE}") };
+        owner.cleanups.push(f);
+    }
+
     /// What the things that are made now belong to.
     pub fn owner(&self) -> Key {
         self.owner.get()
     }
 
     /// The cell a value sits in, so that using the value doesn't borrow the table.
-    pub fn value<T: 'static>(&self, key: Key) -> Option<Rc<RefCell<T>>> {
-        self.nodes.borrow().get(key)?.value.clone()?.downcast().ok()
+    #[track_caller]
+    pub fn value<T: 'static>(&self, key: Key, what: &str, made_at: Line) -> Rc<RefCell<T>> {
+        let value = self.nodes.borrow().get(key).and_then(|node| node.value.clone());
+        let Some(value) = value else {
+            panic!(
+                "the {what} made at {made_at} is gone, because the component it belonged to is gone"
+            )
+        };
+        value.downcast().expect("a handle knows the type of its value")
     }
 
     /// Runs `f` with `reader` following what it reads and `owner` owning what it makes.
@@ -194,28 +217,33 @@ impl Runtime {
         }
     }
 
-    /// Forgets what something read and removes what it made, so that it can run again or go away.
+    /// Forgets what something read, removes what it made and runs its cleanups, so that it can run
+    /// again or go away.
     fn clear(&self, key: Key) {
-        let children = {
+        let (made_at, children, cleanups) = {
             let mut nodes = self.nodes.borrow_mut();
             let Some(node) = nodes.get_mut(key) else { return };
-            let (sources, children) = (take(&mut node.sources), take(&mut node.children));
-            for source in sources {
+            let taken = (node.made_at, take(&mut node.children), take(&mut node.cleanups));
+            // Before anything else, or a cleanup that writes a signal could mark this one again.
+            for source in take(&mut node.sources) {
                 if let Some(source) = nodes.get_mut(source) {
                     source.readers.remove(&key);
                 }
             }
-            children
+            taken
         };
         for child in children.into_iter().rev() {
             self.dispose(child);
+        }
+        for cleanup in cleanups.into_iter().rev() {
+            self.contain(made_at, || self.within(None, self.root, cleanup));
         }
     }
 
     /// Removes something, together with everything it made.
     pub fn dispose(&self, key: Key) {
         self.clear(key);
-        let removed = {
+        let node = {
             let mut nodes = self.nodes.borrow_mut();
             let Some(node) = nodes.remove(key) else { return };
             if let Some(parent) = node.parent.and_then(|parent| nodes.get_mut(parent)) {
@@ -223,7 +251,7 @@ impl Runtime {
             }
             node
         };
-        drop(removed);
+        self.contain(node.made_at, || drop(node));
     }
 
     /// Something that's gone counts as up to date.
@@ -289,6 +317,7 @@ impl Node {
             readers: BTreeSet::new(),
             parent,
             children: Vec::new(),
+            cleanups: Vec::new(),
         }
     }
 }
@@ -328,7 +357,7 @@ pub fn frame() -> FrameReport {
     report
 }
 
-/// How many signals, derived values and effects exist on this thread, for tests.
+/// How many signals, derived values, effects and scopes exist on this thread, for tests.
 #[doc(hidden)]
 pub fn live_count() -> usize {
     rt().nodes.borrow().len() - 1
