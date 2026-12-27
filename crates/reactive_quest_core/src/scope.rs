@@ -63,5 +63,5 @@ pub fn on_cleanup(f: impl FnOnce() + 'static) {
 /// Runs `f` without following what it reads.
 pub fn untracked<R>(f: impl FnOnce() -> R) -> R {
     let rt = rt();
-    rt.within(None, rt.owner(), f)
+    rt.in_component(None, || rt.within(None, rt.owner(), f))
 }

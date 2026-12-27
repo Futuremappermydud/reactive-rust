@@ -104,6 +104,10 @@ pub(crate) struct Runtime {
     call_depth: Cell<usize>,
     /// Where a panic re-thrown by a derived value originally came from.
     last_derived_panic: Cell<Option<Line>>,
+    /// The name of the component whose body is currently running, for debug read warnings.
+    component_body: Cell<Option<&'static str>>,
+    /// Debug warnings recorded since the last `take_warnings()` call.
+    warnings: RefCell<Vec<ReadWarning>>,
     inbox: Arc<Inbox>,
 }
 
@@ -166,6 +170,8 @@ impl Runtime {
             refreshing: RefCell::default(),
             call_depth: Cell::new(0),
             last_derived_panic: Cell::new(None),
+            component_body: Cell::new(None),
+            warnings: RefCell::default(),
             inbox: Arc::default(),
         }
     }
@@ -268,6 +274,14 @@ impl Runtime {
         f()
     }
 
+    /// Runs `f` while marking that a component's body is executing (so reading a signal outside
+    /// `ui!` / `derived` / `effect` warns in debug builds).
+    pub fn in_component<R>(&self, name: Option<&'static str>, f: impl FnOnce() -> R) -> R {
+        let old = self.component_body.replace(name);
+        let _restore = AtEnd(|| self.component_body.set(old));
+        f()
+    }
+
     /// Runs `f`, and has frames wait until it's done.
     pub fn busy<R>(&self, f: impl FnOnce() -> R) -> R {
         let before = self.busy.replace(true);
@@ -276,8 +290,31 @@ impl Runtime {
     }
 
     /// Makes whatever is running now follow `source`.
+    #[track_caller]
     pub fn track(&self, source: Key) {
-        let Some(reader) = self.reader.get().filter(|&reader| reader != source) else { return };
+        let Some(reader) = self.reader.get() else {
+            #[cfg(debug_assertions)]
+            if let Some(component) = self.component_body.get() {
+                let read_at = Location::caller();
+                let made_at = self.nodes.borrow().get(source).map(|n| n.made_at);
+                if let Some(made_at) = made_at {
+                    self.warnings.borrow_mut().push(ReadWarning {
+                        component,
+                        made_at,
+                        read_at,
+                        message: format!(
+                            "signal made at {made_at} was read in `{component}` at {read_at} \
+                             outside of a live property, `derived`, or `effect`, so it will not \
+                             update. Use `.peek()` if you only want its initial value"
+                        ),
+                    });
+                }
+            }
+            return;
+        };
+        if reader == source {
+            return;
+        }
         let looped = self.is_refreshing(source);
         let mut nodes = self.nodes.borrow_mut();
         // An effect that removed itself goes on until its end, but there's nothing left to link.
@@ -689,6 +726,27 @@ pub struct FrameReport {
     pub unsettled: Vec<&'static Location<'static>>,
     /// The panics since the last report. Everything else still ran.
     pub panics: Vec<Panic>,
+}
+
+/// A warning emitted in debug builds when a signal or derived value is read directly inside a
+/// component's body (where it will not track changes).
+#[derive(Debug, Clone)]
+pub struct ReadWarning {
+    pub component: &'static str,
+    pub made_at: &'static Location<'static>,
+    pub read_at: &'static Location<'static>,
+    pub message: String,
+}
+
+/// Runs `f` as the body of component `name`. Direct signal reads inside `f` (outside `ui!`,
+/// `derived`, `effect`, or `.peek()`) record a [`ReadWarning`] in debug builds.
+pub fn in_component_body<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    rt().in_component(Some(name), f)
+}
+
+/// Returns and clears any debug read warnings recorded on this thread.
+pub fn take_warnings() -> Vec<ReadWarning> {
+    rt().warnings.take()
 }
 
 /// A panic that was caught.
