@@ -1,6 +1,6 @@
 # Reactive UI for Quest mods, in Rust
 
-Architecture, design and plan. Approved on 27 December 2026, with one addition: keep it as pure Rust as possible. Milestones 2, 3 and 4 are done, milestone 1 is ready for the headset test, and [section 6](#6-milestones) says where everything stands.
+Architecture, design and plan. Approved on 27 December 2026, with one addition: keep it as pure Rust as possible. Milestones 1 to 4 are done, and [section 6](#6-milestones) says where everything stands.
 
 This is a Rust port of [ReactiveUI](https://reactiveui.beatleader.com/) for Beat Saber mods on Quest. You describe a screen once, in Rust, and it keeps itself up to date as your values change.
 
@@ -33,12 +33,12 @@ What has been checked so far:
 | The syntax in section 2 can work | Checked. Every Rust sample compiles against a throwaway stand-in for the library, and 17 small behavior tests pass |
 | Autocomplete works inside `ui!` | Checked with VS Code's rust-analyzer: 14 of 15 cases work. Section 2.17 describes the gap |
 | The game classes and methods named here exist | Checked in the Rust bindings for Beat Saber 1.47.0 (`bs_cordl` v4700.3.0) |
-| BSML's menu works without any C++ in the build | Checked on a Mac: real C++ code copied, called and destroyed a callback built in Rust, with no leaks. The released BSML 0.7.1 reads the callback from the place we put it. It hasn't run in the game |
-| Milestone 1's test mod can be written in Rust alone | Checked. It compiles and links, and the released BSML 0.7.1 has every function it calls. It hasn't run in the game |
-| The state model in section 5.3 holds up | Checked with a throwaway engine: 42 tests pass, and they noticed all 33 mistakes I put in on purpose |
+| BSML's menu works without any C++ in the build | **Passed on headset.** All 5 menu buttons registered and called into Rust on Beat Saber 1.47.0 with BSML 0.7.1, including surviving an intentional panic |
+| Milestone 1's test mod can be written in Rust alone | **Passed on headset.** Pure Rust, zero C++, all Milestone 1 checks passed (see [headset-proof.md](../../headset-proof.md)) |
+| The state model in section 5.3 holds up | **Done.** 83 tests and 5 doc checks pass, including all review fixes |
 | Nobody has built this already | I searched GitHub, crates.io and the web and found nothing. The one Rust mod with a UI that I found, `darth-maul-bsq-rust`, writes its UI in C++ |
-| Our hooks for frames and pointer input work in the game | **Not tested.** Milestone 1 |
-| It's fast enough on a headset | **Not measured.** Milestones 1 and 10 |
+| Our hooks for frames and pointer input work in the game | **Passed on headset.** `Canvas.SendPreWillRenderCanvases` (`skipped=0` in menu, song, and pause) and `EventTrigger.Execute` (plus vtable fallback) both work in pure Rust |
+| It's fast enough on a headset | **Measured on headset.** 1,000 position writes in 0.053 ms, 1,000 color writes in 0.083 ms, 1,000 text measurements in 3.37 ms, 100 new labels in 4.24 ms, frame hook 3.5–5.0 µs |
 
 ## 2. What it looks like
 
@@ -825,12 +825,12 @@ Some details that are easy to miss:
 5. A scroll that nobody handles goes up our tree to the nearest `ScrollArea` or `List`.
 6. If an element is hidden or removed during a press, we send the release and leave events ourselves, so nothing gets stuck.
 
-The risk is step 2, so milestone 1 tries two pure-Rust ways at once. Flamingo can only hook functions of at least five instructions (and a far jump overwrites 16 bytes): `Execute` is 244 bytes long, whereas the individual `OnPointerEnter` and similar wrappers are only 12 bytes back-to-back and can't be hooked safely. The second option is to swap the matching entries in the class's method table (`0..vtable_count`, which covers both the interface slots 4 to 20 that `ExecuteEvents` dispatches through and the class's own slots 21 and up), which has no size limit. Both are pure Rust. If both fail, see section 4.2.
+**Proven in milestone 1:** Hooking `EventTrigger.Execute` (244 bytes) works cleanly in pure Rust and delivers every pointer event with exact `local` coordinates (`InverseTransformPoint(worldPosition)`). Filter `EventTriggerType` to pointer events and check `event.is_null()` before casting to `PointerEventData`, because Unity also passes non-pointer/null `BaseEventData` events through `Execute`. Method-table replacement across `0..vtable_count` (interface slots 4–14 and class slots 21–35) also passed and remains a pure-Rust fallback if a future game update ever shrinks `Execute`.
 
 ### 5.8 Screens and menus
 
 - **`Screen`** creates a plain `HMUI.ViewController` for each panel and presents it on the flow coordinator that's active. A hook on the back button closes it, and the title and side panels it replaced come back. BSML exports functions that make the view controller and find the coordinator. They work once the main menu exists.
-- **Title and back button** are set right after presenting. BSML clears the title and hides the back button for every screen it doesn't know.
+- **Title and back button** are set right after presenting. BSML clears the title and hides the back button for every screen it doesn't know. In 1.47.0, `set_showBackButton(true)` only updates the backing field, so also call `flow._screenSystem.SetBackButton(true, true)` immediately after presenting.
 - **Closing a screen keeps it.** A screen is built the first time it opens. When it closes, the last changes are delivered and then it sleeps: its signals keep their values, its tasks pause and nothing in it runs. When it opens again, it catches up in one frame. ReactiveUI pauses coroutines in the same way.
 - **`Floating`** makes its own canvas in the world, with the game's curve settings and pointer raycaster. The raycaster's `_physicsRaycaster` field has to be filled in by hand, and BSML exports a function that returns the right one.
 - **`mount`** builds inside any existing UI object.
@@ -865,7 +865,7 @@ Two facts shape this. Every call into the game goes through il2cpp's general-pur
 
 So the library writes only values that changed, recycles list rows and puts closed screens to sleep. If big screens still stutter when they first open, milestone 10 adds building them over several frames.
 
-First targets, to be confirmed with milestone 1's measurements:
+Targets, confirmed by milestone 1's headset measurements (1,000 position writes in 0.053 ms, 1,000 color writes in 0.083 ms, 1,000 text measurements in 3.37 ms, 100 new labels in 4.24 ms, idle frame hook 3.5–5.0 µs):
 
 | Situation | Library's time per frame |
 |---|---|
@@ -889,16 +889,16 @@ There are no dates, because I don't know how much time you have for this.
 
 | Milestone | Status |
 |---|---|
-| 1 Headset proof | Ready for the headset test. All review findings are fixed and it builds cleanly for Quest. Branch `headset-proof` |
-| 2 State engine | Done. All review findings are fixed, all 83 tests and 5 doc checks pass, and it compiles for Quest. Branch `state-engine` |
-| 3 Syntax | Done. `ui!`, `#[component]`, builder style, `Backend` + `testing`, basic elements, section 2.16 diagnostic tests, debug read warnings, and 12 `rust-analyzer` LSP autocomplete checks all pass. Branch `state-engine` |
-| 4 Layout | Done. Taffy with ReactiveUI defaults (no shrink, no automatic min-size, no rounding), units, `Grid`, `Stack`/`Pin`, cached text measurement, fixed-size layout boundaries, and `Custom(LayoutRule)` with `fit` all pass. Branch `state-engine` |
-| 5 to 12 | Not started (Milestone 5 waits on the Milestone 1 headset test results) |
+| 1 Headset proof | **Done.** All checks passed on Beat Saber 1.47.0 (Steam Frame / Lepton 14). Results in [headset-proof.md](../../headset-proof.md). Branch `headset-proof` |
+| 2 State engine | **Done.** All review findings fixed, 83 tests + 5 doc checks pass, compiles for Quest. Branch `state-engine` |
+| 3 Syntax | **Done.** `ui!`, `#[component]`, builder style, `Backend` + `testing`, basic elements, diagnostics tests, debug read warnings, and 12 `rust-analyzer` LSP autocomplete checks pass. Branch `state-engine` |
+| 4 Layout | **Done.** Taffy with ReactiveUI defaults, units, `Grid`, `Stack`/`Pin`, cached text measurement, fixed-size boundaries, and `Custom(LayoutRule)` with `fit` pass. Branch `state-engine` |
+| 5 First UI in the game | **Next** |
+| 6 to 12 | Not started |
 
 **Next:**
 
-1. Run the **[headset]** steps in [milestone 1](../plans/2026-12-27-headset-proof.md) on a Quest to decide the input hook and record timings.
-2. Start Milestone 5 (First UI in the game → `v0.1.0`) once the headset test confirms the input mechanism and speed targets.
+1. Write the step-by-step plan and implement **Milestone 5: First UI in the game (`reactive_quest` Unity backend + pointer input + counter running in Beat Saber 1.47.0)**.
 
 ```text
 1 Headset proof ────────────────┐
@@ -924,17 +924,16 @@ Milestones 2 to 4 need no headset and don't depend on how milestone 1 turns out,
 
 **Decides:** which of the pure Rust ways in section 5.7 handles input. The measurements set the speed targets.
 
-**Status:** built and builds without warnings for Quest. All review findings are fixed; ready for the headset test.
+**Status:** done. All checks passed on Beat Saber 1.47.0 (Steam Frame / Lepton 14); see [headset-proof.md](../../headset-proof.md).
 
-**Fixed before the headset test:**
+**Fixed before and during the headset test:**
 - [x] Take out the second way in section 5.7, the hooks on `OnPointerEnter` and the rest (12 bytes long; hooking overwrites the next method).
 - [x] Make the method-table fallback replace all matching entries across `0..vtable_count` (including interface slots 4 to 20).
-- [x] Log `InitializePotentialDrag`, `BeginDrag`, `EndDrag` and `Drop` by name.
+- [x] Log `InitializePotentialDrag`, `BeginDrag`, `EndDrag` and `Drop` by name, and guard null/non-pointer `BaseEventData` in `Execute`.
 - [x] Save the full log to `proof.log` in the README (with `/proof.log` in `.gitignore`) and note the BSML 0.7.1 requirement.
 - [x] Handle an unreadable scene name, clicks during transitions, a missing main flow coordinator, and `OnDrag` log spam.
-- [x] Correct section 5.7 and the mod's plan.
-
-**Then, with the headset on:** the steps marked **[headset]** in the [plan](../plans/2026-12-27-headset-proof.md).
+- [x] Show the back button via `flow._screenSystem.SetBackButton(true, true)` and soft-restart via `MainFlowCoordinator._menuTransitionsHelper`.
+- [x] Correct section 5.7 and the mod's plan, and record all results in [headset-proof.md](../../headset-proof.md).
 
 **You need:** a headset with modded Beat Saber 1.47.0, `adb`, `qpm2`, `cargo-ndk`, an Android NDK, and the Rust version the bindings are pinned to (`nightly-2026-08-13`, with its Android target). Build `quest_hook` with its `flamingo` and `il2cpp_v39` features instead of its defaults.
 
@@ -1053,11 +1052,11 @@ After 1.0, each new game version needs new bindings, a run through the gallery a
 
 | Risk | What we do about it |
 |---|---|
-| Pointer or frame hooks don't work in the game | Milestone 1 finds out before anything depends on it. Section 5.7 has two fallbacks, both pure Rust |
+| Pointer or frame hooks don't work in the game | **Mitigated (milestone 1 passed).** Both `SendPreWillRenderCanvases` and `EventTrigger.Execute` work in pure Rust, with method-table replacement also proven as a fallback |
 | The layout of a C++ callback changes in a future BSML | It would break every C++ mod that uses BSML too, so it's unlikely. The script from section 5.8 would show it |
 | A game update changes classes we use | All game code sits behind one trait in one crate, and the gallery shows what broke |
 | The Rust bindings move fast (five releases between 19 and 24 December) or stop | Pin exact versions, and update on purpose |
-| Too slow on older headsets | Measure in milestone 1, before the design is fixed, and again in 10 |
+| Too slow on older headsets | **Measured in milestone 1:** 0.053 ms per 1,000 position writes, 0.083 ms per 1,000 color writes, 3.5–5.0 µs idle frame hook; re-measure full screens in milestone 10 |
 | `ui!` feels bad in the editor | Autocomplete already works in the stand-in, and milestone 3 keeps a test on it. The builder style always works |
 | It feels like a different product from ReactiveUI | Keep its concepts and behavior, and use the appendix as the checklist |
 
