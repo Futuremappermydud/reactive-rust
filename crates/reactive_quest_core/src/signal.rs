@@ -1,0 +1,173 @@
+use crate::runtime::{Key, Line, rt};
+use std::{
+    cell::RefCell,
+    fmt,
+    marker::PhantomData,
+    mem::swap,
+    ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign},
+    panic::Location,
+    rc::Rc,
+};
+
+/// A value that everything which reads it follows.
+///
+/// Call it to read it: `count()`. Change it with [`set`](Self::set), [`update`](Self::update) or
+/// `count += 1`.
+///
+/// A `Signal` is a small handle, and copies of it are the same signal. It stays on the thread that
+/// made it:
+///
+/// ```compile_fail,E0277
+/// let count = reactive_quest_core::signal(0);
+/// std::thread::spawn(move || count.set(1));
+/// ```
+pub struct Signal<T: 'static> {
+    key: Key,
+    made_at: Line,
+    /// A raw pointer, because that's what keeps the handle on its thread.
+    kind: PhantomData<*const T>,
+}
+
+/// Makes a signal.
+#[track_caller]
+pub fn signal<T: 'static>(value: T) -> Signal<T> {
+    let made_at = Location::caller();
+    Signal { key: rt().add(Rc::new(RefCell::new(value))), made_at, kind: PhantomData }
+}
+
+impl<T: 'static> Signal<T> {
+    /// A copy of the value. `count()` does the same.
+    #[track_caller]
+    pub fn get(&self) -> T
+    where
+        T: Clone,
+    {
+        self.with(T::clone)
+    }
+
+    /// A copy of the value, without following it.
+    #[track_caller]
+    pub fn peek(&self) -> T
+    where
+        T: Clone,
+    {
+        self.look(T::clone)
+    }
+
+    /// Looks at the value without copying it.
+    #[track_caller]
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        self.look(f)
+    }
+
+    /// Changes the value. If the new one is equal, nothing happens.
+    #[track_caller]
+    pub fn set(&self, mut value: T)
+    where
+        T: PartialEq,
+    {
+        // Swapped rather than replaced, so that the old value is dropped after the borrow has ended.
+        self.change(|current| {
+            if *current != value {
+                swap(current, &mut value);
+            }
+        });
+    }
+
+    /// Changes the value in place. This always counts as a change.
+    #[track_caller]
+    pub fn update(&self, f: impl FnOnce(&mut T)) {
+        self.change(f);
+    }
+
+    #[track_caller]
+    fn look<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let cell = self.cell();
+        let Ok(value) = cell.try_borrow() else {
+            panic!("the signal made at {} was read while `update` was changing it", self.made_at)
+        };
+        f(&value)
+    }
+
+    #[track_caller]
+    fn change<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let cell = self.cell();
+        let Ok(mut value) = cell.try_borrow_mut() else {
+            panic!("the signal made at {} was changed while `with` was reading it", self.made_at)
+        };
+        f(&mut value)
+    }
+
+    fn cell(&self) -> Rc<RefCell<T>> {
+        rt().value(self.key).unwrap()
+    }
+}
+
+impl Signal<bool> {
+    /// Turns `true` into `false` and back.
+    #[track_caller]
+    pub fn toggle(&self) {
+        self.update(|on| *on = !*on);
+    }
+}
+
+impl<T> Clone for Signal<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Signal<T> {}
+
+/// Whether both are the same signal, whatever its value is.
+impl<T> PartialEq for Signal<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+impl<T> Eq for Signal<T> {}
+
+impl<T: Clone> FnOnce<()> for Signal<T> {
+    type Output = T;
+    extern "rust-call" fn call_once(self, _: ()) -> T {
+        self.get()
+    }
+}
+impl<T: Clone> FnMut<()> for Signal<T> {
+    extern "rust-call" fn call_mut(&mut self, _: ()) -> T {
+        self.get()
+    }
+}
+impl<T: Clone> Fn<()> for Signal<T> {
+    extern "rust-call" fn call(&self, _: ()) -> T {
+        self.get()
+    }
+}
+
+impl<T: fmt::Display> fmt::Display for Signal<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.with(|value| value.fmt(f))
+    }
+}
+impl<T: fmt::Debug> fmt::Debug for Signal<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.with(|value| value.fmt(f))
+    }
+}
+
+/// `count += 1` and friends. They read the old value without following it.
+macro_rules! change_with {
+    ($($trait:ident $method:ident $base:ident $op:tt;)*) => {$(
+        impl<T: Clone + PartialEq + $base<R, Output = T>, R> $trait<R> for Signal<T> {
+            #[track_caller]
+            fn $method(&mut self, right: R) {
+                self.set(self.peek() $op right);
+            }
+        }
+    )*};
+}
+change_with! {
+    AddAssign add_assign Add +;
+    SubAssign sub_assign Sub -;
+    MulAssign mul_assign Mul *;
+    DivAssign div_assign Div /;
+}
