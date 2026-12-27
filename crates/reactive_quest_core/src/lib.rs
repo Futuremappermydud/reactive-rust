@@ -2,11 +2,13 @@
 #![forbid(unsafe_code)]
 #![feature(unboxed_closures, fn_traits)]
 
+mod derived;
 mod effect;
 mod runtime;
 mod scope;
 mod signal;
 
+pub use derived::{Derived, derived};
 pub use effect::effect;
 pub use runtime::{FrameReport, Panic, frame, live_count};
 pub use scope::untracked;

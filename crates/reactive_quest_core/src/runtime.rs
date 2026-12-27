@@ -24,6 +24,7 @@ pub(crate) type Line = &'static Location<'static>;
 pub(crate) enum Kind {
     Scope,
     Signal,
+    Derived,
     Effect,
 }
 
@@ -103,7 +104,7 @@ impl Runtime {
         key
     }
 
-    /// Sets what an effect does when it runs.
+    /// Sets what an effect or a derived value does when it runs.
     pub fn set_run(&self, key: Key, run: impl Fn() -> bool + 'static) {
         self.nodes.borrow_mut()[key].run = Some(Rc::new(run));
     }
@@ -272,8 +273,11 @@ impl Node {
         value: Option<Rc<dyn Any>>,
         parent: Option<Key>,
     ) -> Self {
-        // An effect hasn't run yet.
-        let state = if kind == Kind::Effect { State::Dirty } else { State::Clean };
+        // Effects and derived values haven't run yet.
+        let state = match kind {
+            Kind::Scope | Kind::Signal => State::Clean,
+            Kind::Derived | Kind::Effect => State::Dirty,
+        };
         Node {
             kind,
             made_at,
@@ -324,13 +328,14 @@ pub fn frame() -> FrameReport {
     report
 }
 
-/// How many signals and effects exist on this thread, for tests.
+/// How many signals, derived values and effects exist on this thread, for tests.
 #[doc(hidden)]
 pub fn live_count() -> usize {
     rt().nodes.borrow().len() - 1
 }
 
-fn message(panic: &(dyn Any + Send)) -> String {
+/// The text of a panic.
+pub(crate) fn message(panic: &(dyn Any + Send)) -> String {
     if let Some(text) = panic.downcast_ref::<String>() {
         text.clone()
     } else if let Some(text) = panic.downcast_ref::<&str>() {

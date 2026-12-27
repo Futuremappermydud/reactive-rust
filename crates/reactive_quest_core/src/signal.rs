@@ -4,7 +4,6 @@ use crate::{
 };
 use std::{
     cell::RefCell,
-    fmt,
     marker::PhantomData,
     mem::swap,
     ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign},
@@ -146,33 +145,39 @@ impl<T> PartialEq for Signal<T> {
 }
 impl<T> Eq for Signal<T> {}
 
-impl<T: Clone> FnOnce<()> for Signal<T> {
-    type Output = T;
-    extern "rust-call" fn call_once(self, _: ()) -> T {
-        self.get()
-    }
+/// Lets `count()` read a value and `"{count}"` show it. Both go through `$with`, which follows it.
+macro_rules! reads_like_a_value {
+    ($type:ident, $with:ident) => {
+        impl<T: Clone + 'static> FnOnce<()> for $type<T> {
+            type Output = T;
+            extern "rust-call" fn call_once(self, _: ()) -> T {
+                self.$with(T::clone)
+            }
+        }
+        impl<T: Clone + 'static> FnMut<()> for $type<T> {
+            extern "rust-call" fn call_mut(&mut self, _: ()) -> T {
+                self.$with(T::clone)
+            }
+        }
+        impl<T: Clone + 'static> Fn<()> for $type<T> {
+            extern "rust-call" fn call(&self, _: ()) -> T {
+                self.$with(T::clone)
+            }
+        }
+        impl<T: std::fmt::Display + 'static> std::fmt::Display for $type<T> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.$with(|value| value.fmt(f))
+            }
+        }
+        impl<T: std::fmt::Debug + 'static> std::fmt::Debug for $type<T> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.$with(|value| value.fmt(f))
+            }
+        }
+    };
 }
-impl<T: Clone> FnMut<()> for Signal<T> {
-    extern "rust-call" fn call_mut(&mut self, _: ()) -> T {
-        self.get()
-    }
-}
-impl<T: Clone> Fn<()> for Signal<T> {
-    extern "rust-call" fn call(&self, _: ()) -> T {
-        self.get()
-    }
-}
-
-impl<T: fmt::Display> fmt::Display for Signal<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.with(|value| value.fmt(f))
-    }
-}
-impl<T: fmt::Debug> fmt::Debug for Signal<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.with(|value| value.fmt(f))
-    }
-}
+pub(crate) use reads_like_a_value;
+reads_like_a_value!(Signal, with);
 
 /// `count += 1` and friends. They read the old value without following it.
 macro_rules! change_with {
