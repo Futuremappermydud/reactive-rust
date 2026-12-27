@@ -63,6 +63,7 @@ pub struct TestBackend {
     pub creates: usize,
     pub moves: usize,
     pub destroys: usize,
+    pub places: usize,
     pub feedback_log: Vec<Feedback>,
 }
 
@@ -70,7 +71,15 @@ impl TestBackend {
     pub fn new() -> Self {
         let mut nodes = SlotMap::with_key();
         let root = nodes.insert(TestNodeData::new(NodeKind::Container, None));
-        TestBackend { root, nodes, creates: 0, moves: 0, destroys: 0, feedback_log: Vec::new() }
+        TestBackend {
+            root,
+            nodes,
+            creates: 0,
+            moves: 0,
+            destroys: 0,
+            places: 0,
+            feedback_log: Vec::new(),
+        }
     }
 
     pub fn get(&self, key: TestNodeKey) -> Option<&TestNodeData> {
@@ -148,6 +157,7 @@ impl Backend for TestBackend {
     fn place(&mut self, node: &Self::Node, rect: Rect) {
         if let Some(data) = self.nodes.get_mut(*node) {
             data.rect = rect;
+            self.places += 1;
         }
     }
 
@@ -290,6 +300,28 @@ impl TestUi {
         self.host.borrow().backend.destroys
     }
 
+    pub fn places(&self) -> usize {
+        self.host.borrow().backend.places
+    }
+
+    pub fn root_id(&self) -> NodeId {
+        self.host.borrow().root()
+    }
+
+    pub fn last_layout_roots(&self) -> Vec<NodeId> {
+        self.host.borrow().last_layout_roots().to_vec()
+    }
+
+    pub fn measure_misses(&self) -> usize {
+        self.host.borrow().measure_misses()
+    }
+
+    /// Returns all mounted child nodes of `root` (or of the node found by `id`), in order.
+    pub fn children(&self) -> Vec<TestNode<'_>> {
+        let ids = self.host.borrow().children_of(self.host.borrow().root()).to_vec();
+        ids.into_iter().map(|id| TestNode { ui: self, id }).collect()
+    }
+
     /// Unmounts the UI immediately, disposing its root scope.
     pub fn unmount(mut self) {
         if let Some(scope) = self.scope.take() {
@@ -360,6 +392,15 @@ pub struct TestNode<'a> {
 }
 
 impl TestNode<'_> {
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    pub fn children(&self) -> Vec<TestNode<'_>> {
+        let ids = self.ui.host.borrow().children_of(self.id).to_vec();
+        ids.into_iter().map(|id| TestNode { ui: self.ui, id }).collect()
+    }
+
     pub fn data(&self) -> TestNodeData {
         let host = self.ui.host.borrow();
         let key = *host.backend_node(self.id).expect("node still exists");

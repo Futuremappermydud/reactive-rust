@@ -696,3 +696,47 @@ impl View for PrimaryButton {
         }
     }
 }
+
+/// Arranges its children using a custom [`LayoutRule`](crate::LayoutRule).
+pub struct Custom {
+    rule: crate::layout::RuleProp,
+    common: CommonProps,
+    children: Children,
+}
+
+impl Custom {
+    pub fn new<M>(rule: impl crate::layout::IntoLayoutRule<M>) -> Self {
+        Custom {
+            rule: rule.into_rule(),
+            common: CommonProps::default(),
+            children: Children::empty(),
+        }
+    }
+
+    pub fn children(mut self, children: impl Into<Children>) -> Self {
+        self.children = children.into();
+        self
+    }
+}
+impl_common_props!(Custom);
+
+impl View for Custom {
+    fn mount(self, ctx: &MountCtx) {
+        let node = ctx.create_node(NodeKind::Container);
+        self.common.apply(ctx, node);
+        match self.rule {
+            crate::layout::RuleProp::Static(rule) => {
+                ctx.host.borrow_mut().set_layout_rule(node, rule);
+            }
+            crate::layout::RuleProp::Dynamic(get_rule) => {
+                let host = ctx.host.clone();
+                crate::effect(move || {
+                    let rule = get_rule();
+                    host.borrow_mut().set_layout_rule(node, rule);
+                });
+            }
+        }
+        let child_ctx = ctx.child_of(node);
+        self.children.mount(&child_ctx);
+    }
+}

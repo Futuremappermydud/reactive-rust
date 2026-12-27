@@ -231,7 +231,7 @@ impl From<End> for Justify {
 }
 
 /// Font style for `Label`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FontStyle {
     #[default]
     Normal,

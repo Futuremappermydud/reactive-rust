@@ -1,10 +1,11 @@
 //! The backend trait and type-erased host that views mount into.
 
 use crate::{
+    layout::{LayoutEngine, LayoutNodeMeta, LayoutRule},
     prop::Callback,
     types::{Align, Color, Edges, FontStyle, ImageSource, Justify, Length, Pin, Rect, Size},
 };
-use slotmap::{SlotMap, new_key_type};
+use slotmap::{SecondaryMap, SlotMap, new_key_type};
 use std::{cell::RefCell, rc::Rc};
 
 /// What kind of Unity / test object a node represents.
@@ -164,63 +165,64 @@ pub trait Host: 'static {
     fn destroy(&mut self, node: NodeId);
     fn set(&mut self, node: NodeId, change: Change);
     fn set_layout(&mut self, node: NodeId, update: Box<dyn FnOnce(&mut LayoutProps)>);
+    fn set_layout_rule(&mut self, node: NodeId, rule: Rc<dyn LayoutRule>);
     fn set_handlers(&mut self, node: NodeId, handlers: Handlers);
     fn feedback(&mut self, kind: Feedback);
     /// Recomputes layout if dirty and writes updated rects to the backend.
     fn layout(&mut self, viewport: Size);
 }
 
-struct NodeEntry<N> {
-    backend_node: N,
-    parent: Option<NodeId>,
-    children: Vec<NodeId>,
-    layout: LayoutProps,
-    handlers: Handlers,
-}
-
-/// Wraps any [`Backend`] into a [`Host`].
+/// Wraps any [`Backend`] into a [`Host`] with an integrated Taffy layout engine.
 pub struct BackendHost<B: Backend> {
     pub backend: B,
     root: NodeId,
-    nodes: SlotMap<NodeId, NodeEntry<B::Node>>,
-    layout_dirty: bool,
+    /// Allocation map for valid `NodeId` keys.
+    nodes: SlotMap<NodeId, ()>,
+    backend_nodes: SecondaryMap<NodeId, B::Node>,
+    handlers: SecondaryMap<NodeId, Handlers>,
+    meta: SecondaryMap<NodeId, LayoutNodeMeta>,
+    engine: LayoutEngine,
 }
 
 impl<B: Backend> BackendHost<B> {
     pub fn new(backend: B, root_node: B::Node) -> Self {
         let mut nodes = SlotMap::with_key();
-        let root = nodes.insert(NodeEntry {
-            backend_node: root_node,
-            parent: None,
-            children: Vec::new(),
-            layout: LayoutProps::default(),
-            handlers: Handlers::default(),
-        });
-        BackendHost { backend, root, nodes, layout_dirty: true }
+        let root = nodes.insert(());
+        let mut backend_nodes = SecondaryMap::new();
+        backend_nodes.insert(root, root_node);
+        let mut handlers = SecondaryMap::new();
+        handlers.insert(root, Handlers::default());
+        let mut meta = SecondaryMap::new();
+        meta.insert(root, LayoutNodeMeta::new(NodeKind::Container, None));
+        let engine = LayoutEngine::new(root);
+        BackendHost { backend, root, nodes, backend_nodes, handlers, meta, engine }
     }
 
     pub fn backend_node(&self, id: NodeId) -> Option<&B::Node> {
-        self.nodes.get(id).map(|e| &e.backend_node)
+        self.backend_nodes.get(id)
     }
 
     pub fn handlers(&self, id: NodeId) -> Option<Handlers> {
-        self.nodes.get(id).map(|e| e.handlers.clone())
+        self.handlers.get(id).cloned()
     }
 
     pub fn layout_props(&self, id: NodeId) -> Option<&LayoutProps> {
-        self.nodes.get(id).map(|e| &e.layout)
+        self.meta.get(id).map(|m| &m.props)
     }
 
     pub fn children_of(&self, id: NodeId) -> &[NodeId] {
-        self.nodes.get(id).map_or(&[], |e| &e.children)
+        self.meta.get(id).map_or(&[], |m| &m.children)
     }
 
-    pub fn is_dirty(&self) -> bool {
-        self.layout_dirty
+    /// The roots that Taffy actually re-laid out during the most recent [`layout`](Host::layout)
+    /// call (empty if nothing was dirty).
+    pub fn last_layout_roots(&self) -> &[NodeId] {
+        &self.engine.last_layout_roots
     }
 
-    pub fn mark_clean(&mut self) {
-        self.layout_dirty = false;
+    /// Number of uncached text measurements performed by [`Backend::measure_text`].
+    pub fn measure_misses(&self) -> usize {
+        self.engine.measure_misses
     }
 }
 
@@ -230,76 +232,135 @@ impl<B: Backend> Host for BackendHost<B> {
     }
 
     fn create(&mut self, kind: NodeKind, parent: NodeId, index: usize) -> NodeId {
-        let parent_node = self.nodes[parent].backend_node.clone();
-        let clamped = index.min(self.nodes[parent].children.len());
+        let parent_node = self.backend_nodes[parent].clone();
+        let clamped = index.min(self.meta[parent].children.len());
         let backend_node = self.backend.create(kind, &parent_node, clamped);
-        let id = self.nodes.insert(NodeEntry {
-            backend_node,
-            parent: Some(parent),
-            children: Vec::new(),
-            layout: LayoutProps::default(),
-            handlers: Handlers::default(),
-        });
-        self.nodes[parent].children.insert(clamped, id);
-        self.layout_dirty = true;
+        let id = self.nodes.insert(());
+        self.backend_nodes.insert(id, backend_node);
+        self.handlers.insert(id, Handlers::default());
+        self.meta.insert(id, LayoutNodeMeta::new(kind, Some(parent)));
+        let parent_is_custom = self.meta[parent].rule.is_some();
+        self.meta[parent].children.insert(clamped, id);
+        self.engine.add_node(id, parent, clamped, parent_is_custom);
+        self.engine.mark_dirty_node(parent, false, self.root, &self.meta);
         id
     }
 
     fn move_to(&mut self, node: NodeId, parent: NodeId, index: usize) {
-        if let Some(p) = self.nodes.get_mut(parent) {
-            if let Some(pos) = p.children.iter().position(|&c| c == node) {
-                p.children.remove(pos);
-            }
-            let clamped = index.min(p.children.len());
-            p.children.insert(clamped, node);
-            let bn = self.nodes[node].backend_node.clone();
-            self.backend.move_to(&bn, clamped);
-            self.layout_dirty = true;
+        let Some(p) = self.meta.get_mut(parent) else { return };
+        if let Some(pos) = p.children.iter().position(|&c| c == node) {
+            p.children.remove(pos);
         }
+        let clamped = index.min(p.children.len());
+        p.children.insert(clamped, node);
+        let parent_is_custom = p.rule.is_some();
+        let bn = self.backend_nodes[node].clone();
+        self.backend.move_to(&bn, clamped);
+        self.engine.move_node(node, parent, clamped, parent_is_custom);
+        self.engine.mark_dirty_node(parent, false, self.root, &self.meta);
     }
 
     fn destroy(&mut self, node: NodeId) {
-        let Some(entry) = self.nodes.remove(node) else { return };
-        if let Some(parent) = entry.parent
-            && let Some(p) = self.nodes.get_mut(parent)
+        if self.nodes.remove(node).is_none() {
+            return;
+        }
+        let bn = self.backend_nodes.remove(node);
+        self.handlers.remove(node);
+        let Some(m) = self.meta.remove(node) else { return };
+        if let Some(parent) = m.parent
+            && let Some(p) = self.meta.get_mut(parent)
             && let Some(pos) = p.children.iter().position(|&c| c == node)
         {
             p.children.remove(pos);
         }
-        for child in entry.children {
+        for child in m.children {
             self.destroy(child);
         }
-        self.backend.destroy(&entry.backend_node);
-        self.layout_dirty = true;
+        self.engine.remove_node(node);
+        if let Some(bn) = bn {
+            self.backend.destroy(&bn);
+        }
+        if let Some(parent) = m.parent
+            && self.meta.contains_key(parent)
+        {
+            self.engine.mark_dirty_node(parent, false, self.root, &self.meta);
+        }
     }
 
     fn set(&mut self, node: NodeId, change: Change) {
-        if let Some(entry) = self.nodes.get_mut(node) {
-            if let Change::Visible(v) = change {
-                entry.layout.visible = v;
-                self.layout_dirty = true;
+        let Some(m) = self.meta.get_mut(node) else { return };
+        let mut dirty_outer = false;
+        match &change {
+            Change::Visible(v) if m.props.visible != *v => {
+                m.props.visible = *v;
+                dirty_outer = true;
             }
-            if matches!(change, Change::Text(_) | Change::FontSize(_) | Change::FontStyle(_)) {
-                self.layout_dirty = true;
+            Change::Text(t) if m.text.as_deref() != Some(t.as_str()) => {
+                m.text = Some(t.clone());
+                dirty_outer = true;
             }
-            let bn = entry.backend_node.clone();
-            self.backend.set(&bn, change);
+            Change::FontSize(sz) if m.font_size != *sz => {
+                m.font_size = *sz;
+                dirty_outer = true;
+            }
+            Change::FontStyle(st) if m.font_style != *st => {
+                m.font_style = *st;
+                dirty_outer = true;
+            }
+            _ => {}
+        }
+        if let Some(bn) = self.backend_nodes.get(node) {
+            self.backend.set(bn, change);
+        }
+        if dirty_outer {
+            self.engine.mark_dirty_node(node, true, self.root, &self.meta);
         }
     }
 
     fn set_layout(&mut self, node: NodeId, update: Box<dyn FnOnce(&mut LayoutProps)>) {
-        if let Some(entry) = self.nodes.get_mut(node) {
-            update(&mut entry.layout);
-            self.layout_dirty = true;
+        let Some(m) = self.meta.get_mut(node) else { return };
+        let before = m.props.clone();
+        update(&mut m.props);
+        if m.props == before {
+            return;
         }
+        let affects_outer = m.props.width != before.width
+            || m.props.height != before.height
+            || m.props.min_width != before.min_width
+            || m.props.max_width != before.max_width
+            || m.props.min_height != before.min_height
+            || m.props.max_height != before.max_height
+            || m.props.margin != before.margin
+            || m.props.grow != before.grow
+            || m.props.shrink != before.shrink
+            || m.props.pin != before.pin
+            || m.props.x != before.x
+            || m.props.y != before.y
+            || m.props.visible != before.visible;
+        self.engine.mark_dirty_node(node, affects_outer, self.root, &self.meta);
+    }
+
+    fn set_layout_rule(&mut self, node: NodeId, rule: Rc<dyn LayoutRule>) {
+        let Some(m) = self.meta.get_mut(node) else { return };
+        let was_custom = m.rule.is_some();
+        m.props.mode = ContainerMode::Custom;
+        m.rule = Some(rule);
+        if !was_custom {
+            self.engine.detach_children_for_custom(node);
+        }
+        // A custom layout's desired size may change when its rule changes, unless it has a fixed
+        // size boundary itself.
+        let affects_outer = !m.is_boundary();
+        self.engine.mark_dirty_node(node, affects_outer, self.root, &self.meta);
     }
 
     fn set_handlers(&mut self, node: NodeId, handlers: Handlers) {
-        if let Some(entry) = self.nodes.get_mut(node) {
+        if let Some(entry) = self.handlers.get_mut(node) {
             let interactive = handlers.any();
-            entry.handlers = handlers;
-            let bn = entry.backend_node.clone();
-            self.backend.set(&bn, Change::Interactive(interactive));
+            *entry = handlers;
+            if let Some(bn) = self.backend_nodes.get(node) {
+                self.backend.set(bn, Change::Interactive(interactive));
+            }
         }
     }
 
@@ -307,8 +368,14 @@ impl<B: Backend> Host for BackendHost<B> {
         self.backend.feedback(kind);
     }
 
-    fn layout(&mut self, _viewport: Size) {
-        self.layout_dirty = false;
+    fn layout(&mut self, viewport: Size) {
+        self.engine.compute_and_place(
+            self.root,
+            viewport,
+            &mut self.meta,
+            &self.backend_nodes,
+            &mut self.backend,
+        );
     }
 }
 

@@ -7,6 +7,7 @@ mod derived;
 mod effect;
 pub mod elements;
 mod global;
+pub mod layout;
 pub mod prelude;
 pub mod prop;
 mod remote;
@@ -21,9 +22,10 @@ pub use backend::{Backend, Change, Feedback, NodeKind, TextSpec};
 pub use derived::{Derived, derived};
 pub use effect::effect;
 pub use elements::{
-    Button, Column, CommonProps, Grid, Image, Label, Panel, PrimaryButton, Row, Stack,
+    Button, Column, CommonProps, Custom, Grid, Image, Label, Panel, PrimaryButton, Row, Stack,
 };
 pub use global::{Global, global};
+pub use layout::{Item, LayoutRule, Space, fit};
 pub use prop::{Callback, IntoAction, IntoHandler, IntoProp, IntoText, Prop, Text};
 pub use reactive_quest_macros::{component, ui};
 pub use remote::Remote;

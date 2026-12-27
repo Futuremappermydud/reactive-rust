@@ -181,7 +181,7 @@ fn parse_view_expr(input: ParseStream) -> syn::Result<Expr> {
 fn known_positional_arity(name: &str) -> Option<usize> {
     match name {
         "Column" | "Row" | "Panel" | "Stack" | "Grid" => Some(0),
-        "Label" | "Image" | "Button" | "PrimaryButton" => Some(1),
+        "Label" | "Image" | "Button" | "PrimaryButton" | "Custom" => Some(1),
         _ => None,
     }
 }

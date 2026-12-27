@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 reactive_quest_macros = { path = "../reactive_quest_macros" }
 slotmap = "1"
+taffy = "0.7"

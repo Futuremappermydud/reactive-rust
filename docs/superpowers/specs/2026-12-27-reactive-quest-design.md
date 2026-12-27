@@ -1,6 +1,6 @@
 # Reactive UI for Quest mods, in Rust
 
-Architecture, design and plan. Approved on 27 December 2026, with one addition: keep it as pure Rust as possible. Milestones 1 and 2 are under way, and [section 6](#6-milestones) says where they stand.
+Architecture, design and plan. Approved on 27 December 2026, with one addition: keep it as pure Rust as possible. Milestones 2, 3 and 4 are done, milestone 1 is ready for the headset test, and [section 6](#6-milestones) says where everything stands.
 
 This is a Rust port of [ReactiveUI](https://reactiveui.beatleader.com/) for Beat Saber mods on Quest. You describe a screen once, in Rust, and it keeps itself up to date as your values change.
 
@@ -890,14 +890,15 @@ There are no dates, because I don't know how much time you have for this.
 | Milestone | Status |
 |---|---|
 | 1 Headset proof | Ready for the headset test. All review findings are fixed and it builds cleanly for Quest. Branch `headset-proof` |
-| 2 State engine | Done. All review findings are fixed and all 83 tests and 5 doc checks pass, and it compiles for Quest. Branch `state-engine` |
-| 3 Syntax | Next |
-| 4 to 12 | Not started |
+| 2 State engine | Done. All review findings are fixed, all 83 tests and 5 doc checks pass, and it compiles for Quest. Branch `state-engine` |
+| 3 Syntax | Done. `ui!`, `#[component]`, builder style, `Backend` + `testing`, basic elements, section 2.16 diagnostic tests, debug read warnings, and 12 `rust-analyzer` LSP autocomplete checks all pass. Branch `state-engine` |
+| 4 Layout | Done. Taffy with ReactiveUI defaults (no shrink, no automatic min-size, no rounding), units, `Grid`, `Stack`/`Pin`, cached text measurement, fixed-size layout boundaries, and `Custom(LayoutRule)` with `fit` all pass. Branch `state-engine` |
+| 5 to 12 | Not started (Milestone 5 waits on the Milestone 1 headset test results) |
 
 **Next:**
 
-1. Do the headset test whenever you have time for it. Milestones 3 and 4 don't wait for it.
-2. Build milestone 3 (Syntax) and milestone 4 (Layout).
+1. Run the **[headset]** steps in [milestone 1](../plans/2026-12-27-headset-proof.md) on a Quest to decide the input hook and record timings.
+2. Start Milestone 5 (First UI in the game → `v0.1.0`) once the headset test confirms the input mechanism and speed targets.
 
 ```text
 1 Headset proof ────────────────┐
@@ -959,16 +960,22 @@ Milestones 2 to 4 need no headset and don't depend on how milestone 1 turns out,
 **Build:** `ui!`, `#[component]`, the builder style, the test backend, and the basic elements: containers, `Label`, `Image`, `Button` and `PrimaryButton`.
 
 **Done when:**
-- Every sample in section 2 that doesn't need the game or milestones 7 to 9 runs under `cargo test`.
-- Each message in section 2.16 has a test, so it can't quietly get worse.
-- Typing `Label("Hi", fo` in VS Code offers `font_size`. A script checks this and the other cases, so they can't quietly break.
-- Reading a signal in a component's body logs the warning from section 2.17.
+- [x] Every sample in section 2 that doesn't need the game or milestones 7 to 9 runs under `cargo test`.
+- [x] Each message in section 2.16 has a test, so it can't quietly get worse.
+- [x] Typing `Label("Hi", fo` in VS Code offers `font_size`. `scripts/check-autocomplete.py` checks this and 11 other cases against `rust-analyzer`, so they can't quietly break.
+- [x] Reading a signal in a component's body logs the warning from section 2.17.
+
+**Status:** done. Plan: [milestone 3](../plans/2026-12-27-syntax.md).
 
 ### 4. Layout
 
 **Build:** Taffy with ReactiveUI's defaults, units, grids, pinning and `LayoutRule`.
 
-**Done when:** the examples on ReactiveUI's layout pages give the expected rectangles, and changing one item in a fixed-size panel lays out only that panel.
+**Done when:**
+- [x] The examples on ReactiveUI's layout pages (including `Row`, `Column`, `Grid`, `Stack`/`Pin`, and `Custom(Ring)` with `fit`) give the expected rectangles.
+- [x] Changing one item in a fixed-size panel lays out only that panel.
+
+**Status:** done. Plan: [milestone 4](../plans/2026-12-27-layout.md).
 
 ### 5. First UI in the game → `v0.1.0`
 
