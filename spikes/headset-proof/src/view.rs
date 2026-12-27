@@ -1,12 +1,12 @@
 use crate::{Game, bsml, guard, input, installed};
 use bs_cordl::{
-    GlobalNamespace::MenuTransitionsHelper,
+    GlobalNamespace::MainFlowCoordinator,
     HMUI::{
         CurvedTextMeshPro, FlowCoordinator, ImageView, ViewController,
         ViewController_AnimationDirection as Direction, ViewController_AnimationType as Animation,
     },
     System,
-    UnityEngine::{Color, EventSystems::EventTrigger, GameObject, Resources, Transform, Vector2},
+    UnityEngine::{Color, EventSystems::EventTrigger, GameObject, Transform, Vector2},
 };
 use quest_hook::{
     hook,
@@ -209,8 +209,20 @@ pub fn tick(now: f32) -> Game {
 }
 
 pub fn restart_game() -> Game {
-    let found = Resources::FindObjectsOfTypeAll_Type0(cs_type::<MenuTransitionsHelper>())?;
-    let mut helper = found.as_slice()[0].cast::<MenuTransitionsHelper>().unwrap();
+    let main = bsml::main_flow_coordinator();
+    if main.is_null() {
+        warn!("restart_game: main flow coordinator is not available");
+        return Ok(());
+    }
+    let Ok(main) = main.cast::<MainFlowCoordinator>() else {
+        warn!("restart_game: failed to cast to MainFlowCoordinator");
+        return Ok(());
+    };
+    let mut helper = main._menuTransitionsHelper;
+    if helper.is_null() {
+        warn!("restart_game: _menuTransitionsHelper is null");
+        return Ok(());
+    }
     helper.RestartGame(Gc::null())?;
     Ok(())
 }

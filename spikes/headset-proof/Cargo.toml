@@ -17,7 +17,7 @@ tag = "v4700.3.0"
 features = [
     "derive_Clone",
     "HMUI+CurvedTextMeshPro", "HMUI+FlowCoordinator", "HMUI+ImageView", "HMUI+ScreenSystem", "HMUI+ViewController",
-    "MenuTransitionsHelper", "TMPro+TMP_FontAsset", "TMPro+TMP_Text",
+    "MainFlowCoordinator", "MenuTransitionsHelper", "TMPro+TMP_FontAsset", "TMPro+TMP_Text",
     "UnityEngine+Canvas", "UnityEngine+Color", "UnityEngine+Component", "UnityEngine+GameObject", "UnityEngine+Material",
     "UnityEngine+Object", "UnityEngine+RectTransform", "UnityEngine+Resources", "UnityEngine+Time", "UnityEngine+Transform",
     "UnityEngine+Vector2", "UnityEngine+Vector3", "UnityEngine+UI+Graphic",
