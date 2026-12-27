@@ -1,4 +1,7 @@
-use crate::runtime::{Key, Line, rt};
+use crate::{
+    effect,
+    runtime::{Key, Kind, Line, rt},
+};
 use std::{
     cell::RefCell,
     fmt,
@@ -31,8 +34,9 @@ pub struct Signal<T: 'static> {
 /// Makes a signal.
 #[track_caller]
 pub fn signal<T: 'static>(value: T) -> Signal<T> {
-    let made_at = Location::caller();
-    Signal { key: rt().add(Rc::new(RefCell::new(value))), made_at, kind: PhantomData }
+    let (rt, made_at) = (rt(), Location::caller());
+    let key = rt.add(Kind::Signal, made_at, Some(Rc::new(RefCell::new(value))), rt.owner());
+    Signal { key, made_at, kind: PhantomData }
 }
 
 impl<T: 'static> Signal<T> {
@@ -57,6 +61,7 @@ impl<T: 'static> Signal<T> {
     /// Looks at the value without copying it.
     #[track_caller]
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        rt().track(self.key);
         self.look(f)
     }
 
@@ -67,17 +72,32 @@ impl<T: 'static> Signal<T> {
         T: PartialEq,
     {
         // Swapped rather than replaced, so that the old value is dropped after the borrow has ended.
-        self.change(|current| {
-            if *current != value {
+        let changed = self.change(|current| {
+            let changed = *current != value;
+            if changed {
                 swap(current, &mut value);
             }
+            changed
         });
+        if changed {
+            rt().changed(self.key);
+        }
     }
 
     /// Changes the value in place. This always counts as a change.
     #[track_caller]
     pub fn update(&self, f: impl FnOnce(&mut T)) {
         self.change(f);
+        rt().changed(self.key);
+    }
+
+    /// Calls `f` with each new value, but not with the current one.
+    #[track_caller]
+    pub fn on_change(&self, f: impl FnMut(T) + 'static)
+    where
+        T: Clone,
+    {
+        effect::on_change(*self, f);
     }
 
     #[track_caller]
