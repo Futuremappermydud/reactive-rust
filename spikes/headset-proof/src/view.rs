@@ -1,4 +1,4 @@
-use crate::{Game, bsml, guard, installed};
+use crate::{Game, bsml, guard, input, installed};
 use bs_cordl::{
     GlobalNamespace::MenuTransitionsHelper,
     HMUI::{
@@ -6,7 +6,7 @@ use bs_cordl::{
         ViewController_AnimationDirection as Direction, ViewController_AnimationType as Animation,
     },
     System,
-    UnityEngine::{Color, GameObject, Resources, Transform, Vector2},
+    UnityEngine::{Color, EventSystems::EventTrigger, GameObject, Resources, Transform, Vector2},
 };
 use quest_hook::{
     hook,
@@ -21,6 +21,8 @@ use tracing::info;
 #[derive(Clone)]
 pub struct View {
     pub screen: SafePtr<ViewController>,
+    /// On the box. Pointer events arrive here.
+    pub target: SafePtr<EventTrigger>,
     /// The coordinator it's open on.
     shown_by: Option<SafePtr<FlowCoordinator>>,
 }
@@ -37,6 +39,13 @@ pub fn install() {
 /// The view, unless it was never built or the game destroyed it.
 pub fn current() -> Option<View> {
     VIEW.with_borrow(|view| view.clone()).filter(|view| view.screen.is_awake())
+}
+
+/// Whether it's the one on our box.
+pub fn owns(trigger: &EventTrigger) -> bool {
+    VIEW.with_borrow(|view| {
+        view.as_ref().is_some_and(|view| ptr::eq(view.target.as_gc().get_pointer(), trigger))
+    })
 }
 
 pub fn cs_type<T: Type>() -> Gc<System::Type> {
@@ -73,8 +82,10 @@ fn build() -> Game<View> {
     image.get_rectTransform()?.set_sizeDelta(Vector2 { x: 40.0, y: 20.0 })?;
     image.set_material(bsml::no_glow_material())?;
     image.set_color(Color { r: 0.2, g: 0.5, b: 1.0, a: 1.0 })?;
+    let target = add::<EventTrigger>(object)?;
+    input::replace_table();
     info!("view built");
-    Ok(View { screen: screen.into_safe_ptr(), shown_by: None })
+    Ok(View { screen: screen.into_safe_ptr(), target: target.into_safe_ptr(), shown_by: None })
 }
 
 /// Does nothing if it's already open.

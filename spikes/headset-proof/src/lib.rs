@@ -3,6 +3,7 @@
 
 mod bsml;
 mod frames;
+mod input;
 mod view;
 
 use quest_hook::HookInstallError;
@@ -28,6 +29,7 @@ extern "C" fn late_load() {
     guard("late_load", || {
         frames::install();
         view::install();
+        input::install();
         bsml::menu_button("Proof: open", "Opens the test view", view::open);
         bsml::menu_button("Proof: 20 rounds", "Opens and closes it 20 times", view::start_rounds);
         bsml::menu_button("Proof: restart", "Restarts the menu", view::restart_game);
