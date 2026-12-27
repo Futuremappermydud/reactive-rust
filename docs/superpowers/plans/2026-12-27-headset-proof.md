@@ -4,7 +4,7 @@
 
 **Goal:** Find out on a real headset whether a mod written only in Rust can get frame events, pointer events and a button in BSML's menu, and what calls into the game cost.
 
-**Architecture:** One throwaway mod in `spikes/headset-proof` that shares nothing with the library. It hooks the game through Flamingo and calls BSML's exported C++ functions directly. It tries all three ways of getting pointer events at once, so one session with the headset settles which one we use.
+**Architecture:** One throwaway mod in `spikes/headset-proof` that shares nothing with the library. It hooks the game through Flamingo and calls BSML's exported C++ functions directly. It tries both pure-Rust ways of getting pointer events at once, so one session with the headset settles which one we use.
 
 **Tech Stack:** Rust `nightly-2026-08-13`, `quest_hook`, `bs_cordl` v4700.3.0, `scotland2_rs` v0.2.7, BSML 0.7.1, `cargo-ndk`, `qpm2`, Android NDK 27.3.
 
@@ -53,7 +53,7 @@ Paths in the tasks are relative to `spikes/headset-proof/`, unless they start wi
 | `src/frames.rs` | The frame hook and its counters |
 | `src/bsml.rs` | BSML's C++ functions, called from Rust |
 | `src/view.rs` | Building, opening and closing the view |
-| `src/input.rs` | Pointer events, three ways |
+| `src/input.rs` | Pointer events, two ways |
 | `src/measure.rs` | Timings |
 
 What we find goes into `docs/headset-proof.md`.
@@ -521,7 +521,7 @@ git commit -m "Open a view from BSML's mod menu"
 
 ---
 
-### Task 3: Pointer events, three ways at once
+### Task 3: Pointer events, two ways at once
 
 **Files:**
 - Create: `src/input.rs`
@@ -536,75 +536,16 @@ git commit -m "Open a view from BSML's mod menu"
 
 Each way logs events from our box, and always runs the original too, so the ways don't hide each other.
 
-1. **`execute`:** a hook on `"UnityEngine.EventSystems", "EventTrigger", "Execute"` with `(this: &mut EventTrigger, id: EventTriggerType, event: Gc<BaseEventData>)`.
-2. **`method`:** hooks on `OnPointerEnter`, `OnPointerExit`, `OnPointerDown`, `OnPointerUp`, `OnPointerClick`, `OnDrag` and `OnScroll`, each with `(this: &mut EventTrigger, event: Gc<BaseEventData>)`.
-3. **`table`:** our own functions in the class's method table:
+1. **`execute`:** a hook on `"UnityEngine.EventSystems", "EventTrigger", "Execute"` with `(this: &mut EventTrigger, id: EventTriggerType, event: Gc<BaseEventData>)`. In Beat Saber 1.47.0 `Execute` is 244 bytes long, so Flamingo can hook it safely. (We do *not* hook `OnPointerEnter` and the other `On...` wrappers directly: in 1.47.0 those are only 12 bytes long back-to-back, while a far Flamingo hook writes 16 bytes and `quest_hook` passes a fixed 10-instruction budget without checking, so hooking them overwrites the next method.)
+2. **`table`:** our own functions in the class's method table, scanning all entries `0..class.raw().vtable_count` and replacing every slot whose `entry.method` matches the `MethodInfo` looked up by name. This replaces both the interface slots (4 to 20, which Unity's `ExecuteEvents` dispatches through) and the class's own slots (21 and up).
 
-```rust
-// Way 3: replace the entries in the class's method table. No size limit, but it's ours to undo.
-type Handler = unsafe extern "C-unwind" fn(*mut EventTrigger, Gc<BaseEventData>, *const c_void);
-const SLOTS: [(usize, &str); 7] = [
-    (21, "OnPointerEnter"),
-    (22, "OnPointerExit"),
-    (25, "OnPointerDown"),
-    (26, "OnPointerUp"),
-    (27, "OnPointerClick"),
-    (23, "OnDrag"),
-    (30, "OnScroll"),
-];
-static OLD: [OnceLock<Handler>; 7] = [const { OnceLock::new() }; 7];
-unsafe extern "C-unwind" fn from_table<const I: usize>(
-    this: *mut EventTrigger,
-    event: Gc<BaseEventData>,
-    method: *const c_void,
-) {
-    let trigger = unsafe { &mut *this };
-    if view::owns(trigger) {
-        guard("table", || log("table", SLOTS[I].1, trigger, event))
-    }
-    if let Some(old) = OLD[I].get() {
-        unsafe { old(this, event, method) }
-    }
-}
-/// Call after the first `EventTrigger` exists: the table is only filled in once the game uses the class.
-pub fn replace_table() {
-    let new: [Handler; 7] = [
-        from_table::<0>,
-        from_table::<1>,
-        from_table::<2>,
-        from_table::<3>,
-        from_table::<4>,
-        from_table::<5>,
-        from_table::<6>,
-    ];
-    let class = ptr::from_ref(EventTrigger::class().raw()).cast_mut();
-    for (i, (slot, name)) in SLOTS.iter().enumerate() {
-        if OLD[i].get().is_some() {
-            continue;
-        }
-        let entry = unsafe {
-            &mut *(&raw mut (*class).vtable)
-                .cast::<quest_hook::libil2cpp::raw::VirtualInvokeData>()
-                .add(*slot)
-        };
-        let Some(old) = entry.methodPtr else {
-            warn!("table: no {name} in slot {slot}");
-            continue;
-        };
-        let _ = OLD[i].set(unsafe { transmute::<unsafe extern "C" fn(), Handler>(old) });
-        entry.methodPtr = Some(unsafe { transmute::<Handler, unsafe extern "C" fn()>(new[i]) });
-    }
-    info!("table: replaced");
-}
-```
-
-`install` logs `hook <name>: installed`, or the error. A failed hook is a result here, not a reason to stop. Flamingo refuses functions with fewer than five instructions, and that shows up as `error installing hook`.
+`install` logs `hook <name>: installed`, or the error. A failed hook is a result here, not a reason to stop.
 
 One line per event, for example:
 
 `OnPointerDown via execute: pointer -1 local (12.4, -3.0) screen (81.2, 40.6) world (0.31, 1.42, 2.60) scroll (0.00, 0.00)`
 
-`screen` and `world` come from `get_pointerCurrentRaycast()?`, and `local` is `this.get_transform()?.InverseTransformPoint_Vector3_0(world)?`.
+`screen` and `world` come from `get_pointerCurrentRaycast()?`, and `local` is `this.get_transform()?.InverseTransformPoint_Vector3_0(world)?`. Log `InitializePotentialDrag`, `BeginDrag`, `EndDrag` and `Drop` by name too, and throttle `OnDrag` so it doesn't flood the log.
 
 - [ ] **Step 2: Build it**
 

@@ -1,6 +1,6 @@
 # Reactive UI for Quest mods, in Rust
 
-Architecture, design and plan. Approved on 27 December 2026, with one addition: keep it as pure Rust as possible. Nothing here is built yet.
+Architecture, design and plan. Approved on 27 December 2026, with one addition: keep it as pure Rust as possible. Milestones 1 and 2 are under way, and [section 6](#6-milestones) says where they stand.
 
 This is a Rust port of [ReactiveUI](https://reactiveui.beatleader.com/) for Beat Saber mods on Quest. You describe a screen once, in Rust, and it keeps itself up to date as your values change.
 
@@ -825,7 +825,7 @@ Some details that are easy to miss:
 5. A scroll that nobody handles goes up our tree to the nearest `ScrollArea` or `List`.
 6. If an element is hidden or removed during a press, we send the release and leave events ourselves, so nothing gets stuck.
 
-The risk is step 2, so milestone 1 tries three ways at once. Flamingo can only hook functions of at least five instructions. `Execute` should be long enough, unless the compiler merged it into the methods that call it (`OnPointerEnter` and the rest). In that case, those are long enough to hook instead. A third option is to swap the entries in the class's method table, which has no size limit. All three are pure Rust. If they all fail, see section 4.2.
+The risk is step 2, so milestone 1 tries two pure-Rust ways at once. Flamingo can only hook functions of at least five instructions (and a far jump overwrites 16 bytes): `Execute` is 244 bytes long, whereas the individual `OnPointerEnter` and similar wrappers are only 12 bytes back-to-back and can't be hooked safely. The second option is to swap the matching entries in the class's method table (`0..vtable_count`, which covers both the interface slots 4 to 20 that `ExecuteEvents` dispatches through and the class's own slots 21 and up), which has no size limit. Both are pure Rust. If both fail, see section 4.2.
 
 ### 5.8 Screens and menus
 
@@ -885,6 +885,20 @@ At 90 Hz a whole frame is 11 ms, and the game needs most of it.
 
 There are no dates, because I don't know how much time you have for this.
 
+**Where it stands on 27 December 2026**
+
+| Milestone | Status |
+|---|---|
+| 1 Headset proof | Ready for the headset test. All review findings are fixed and it builds cleanly for Quest. Branch `headset-proof` |
+| 2 State engine | Done. All review findings are fixed and all 83 tests and 5 doc checks pass, and it compiles for Quest. Branch `state-engine` |
+| 3 Syntax | Next |
+| 4 to 12 | Not started |
+
+**Next:**
+
+1. Do the headset test whenever you have time for it. Milestones 3 and 4 don't wait for it.
+2. Build milestone 3 (Syntax) and milestone 4 (Layout).
+
 ```text
 1 Headset proof ────────────────┐
                                 ├─▶ 5 First UI ─▶ 6 Screens ─▶ 7 Controls ─▶ 8 Motion
@@ -909,6 +923,18 @@ Milestones 2 to 4 need no headset and don't depend on how milestone 1 turns out,
 
 **Decides:** which of the pure Rust ways in section 5.7 handles input. The measurements set the speed targets.
 
+**Status:** built and builds without warnings for Quest. All review findings are fixed; ready for the headset test.
+
+**Fixed before the headset test:**
+- [x] Take out the second way in section 5.7, the hooks on `OnPointerEnter` and the rest (12 bytes long; hooking overwrites the next method).
+- [x] Make the method-table fallback replace all matching entries across `0..vtable_count` (including interface slots 4 to 20).
+- [x] Log `InitializePotentialDrag`, `BeginDrag`, `EndDrag` and `Drop` by name.
+- [x] Save the full log to `proof.log` in the README (with `/proof.log` in `.gitignore`) and note the BSML 0.7.1 requirement.
+- [x] Handle an unreadable scene name, clicks during transitions, a missing main flow coordinator, and `OnDrag` log spam.
+- [x] Correct section 5.7 and the mod's plan.
+
+**Then, with the headset on:** the steps marked **[headset]** in the [plan](../plans/2026-12-27-headset-proof.md).
+
 **You need:** a headset with modded Beat Saber 1.47.0, `adb`, `qpm2`, `cargo-ndk`, an Android NDK, and the Rust version the bindings are pinned to (`nightly-2026-08-13`, with its Android target). Build `quest_hook` with its `flamingo` and `il2cpp_v39` features instead of its defaults.
 
 ### 2. State engine
@@ -916,6 +942,17 @@ Milestones 2 to 4 need no headset and don't depend on how milestone 1 turns out,
 **Build:** signals, `derived`, `effect`, `on_change`, scopes, `Global`, `remote` and the once-per-frame delivery.
 
 **Done when:** tests cover values with several inputs updating once, equal writes being ignored, effects that write signals, endless loops being cut off, updates from other threads, and nothing left behind after a scope goes away.
+
+**Status:** done. Everything under "Done when" and all review findings have tests. All 83 tests and 5 doc checks pass, and it compiles for the Quest.
+
+**Review findings fixed:**
+- [x] Derived cycles and global-init cycles panic cleanly with `"reads itself"` instead of overflowing the stack, while cleanups still see the old value across a `contain` wall.
+- [x] Readers link before panicking (without self-links) so they recover once a loop ends.
+- [x] Effects bring their marked enclosing owners up to date outermost-first before running, and `MAX_DELIVERIES` uses `>=`.
+- [x] `update` notifies readers even if the closure panics halfway (but not if borrowing failed).
+- [x] `Scope` is `!Send` (`PhantomData<*const ()>`), verified by a compile-fail doctest.
+- [x] Long chains: `Check` traversal is iterative (handles 2,000+ evaluated chains on a 1 MB stack), and nested `Dirty` calls panic cleanly at `MAX_DEPTH` without leaving stuck effects.
+- [x] Panic-hook re-entrancy (`add`/`on_cleanup`), `update`-in-`update` messages, `const` `Global` drop check, derived closure drop inside `contain`, `untracked` drop in `set`, panicking panic payloads, and derived panic `made_at` attribution are all fixed and tested.
 
 ### 3. Syntax
 
