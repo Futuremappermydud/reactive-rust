@@ -23,6 +23,8 @@ pub struct View {
     pub screen: SafePtr<ViewController>,
     /// On the box. Pointer events arrive here.
     pub target: SafePtr<EventTrigger>,
+    pub image: SafePtr<ImageView>,
+    pub label: SafePtr<CurvedTextMeshPro>,
     /// The coordinator it's open on.
     shown_by: Option<SafePtr<FlowCoordinator>>,
 }
@@ -85,7 +87,13 @@ fn build() -> Game<View> {
     let target = add::<EventTrigger>(object)?;
     input::replace_table();
     info!("view built");
-    Ok(View { screen: screen.into_safe_ptr(), target: target.into_safe_ptr(), shown_by: None })
+    Ok(View {
+        screen: screen.into_safe_ptr(),
+        target: target.into_safe_ptr(),
+        image: image.into_safe_ptr(),
+        label: label.into_safe_ptr(),
+        shown_by: None,
+    })
 }
 
 /// Does nothing if it's already open.
