@@ -102,8 +102,8 @@ pub struct MountCtx {
     pub host: SharedHost,
     pub parent: NodeId,
     /// Chain from the parent's top-level `SlotList` down to the current group, paired with the
-    /// index of each child group in its parent `SlotList`.
-    ancestors: Vec<(SlotList, usize)>,
+    /// child group itself. Its index can change when a keyed row moves.
+    ancestors: Vec<(SlotList, SlotList)>,
     pub slots: SlotList,
 }
 
@@ -126,16 +126,14 @@ impl MountCtx {
     /// Creates a nested slot group inside the same parent node (for `if`, `match`, `for`, or
     /// fragments).
     pub fn subgroup(&self) -> Self {
-        let (idx, group) = self.slots.push_group();
-        let mut ancestors = self.ancestors.clone();
-        ancestors.push((self.slots.clone(), idx));
-        MountCtx { host: self.host.clone(), parent: self.parent, ancestors, slots: group }
+        let (index, group) = self.slots.push_group();
+        self.at_group(index, group)
     }
 
     /// Creates a context targeting an existing `group` placed at `idx` inside `self.slots`.
-    pub fn at_group(&self, idx: usize, group: SlotList) -> Self {
+    pub fn at_group(&self, _idx: usize, group: SlotList) -> Self {
         let mut ancestors = self.ancestors.clone();
-        ancestors.push((self.slots.clone(), idx));
+        ancestors.push((self.slots.clone(), group.clone()));
         MountCtx { host: self.host.clone(), parent: self.parent, ancestors, slots: group }
     }
 
@@ -146,7 +144,17 @@ impl MountCtx {
 
     /// Flat backend index of the start of `self.slots`.
     pub fn base_offset(&self) -> usize {
-        self.ancestors.iter().map(|(list, idx)| list.offset_before(*idx)).sum()
+        self.ancestors
+            .iter()
+            .map(|(list, group)| {
+                let same_group = |entry: &SlotEntry| {
+                    matches!(entry, SlotEntry::Group(g) if Rc::ptr_eq(&g.inner, &group.inner))
+                };
+                let index = list.inner.borrow().iter().position(same_group)
+                    .expect("mounted group belongs to its parent");
+                list.offset_before(index)
+            })
+            .sum()
     }
 
     /// Creates a backend node, registers it in `self.slots`, and registers a cleanup that
@@ -317,6 +325,7 @@ pub fn dynamic_branch(
             }
             if let Some((_, old)) = active.borrow_mut().take() {
                 old.dispose();
+                group.slots.inner.borrow_mut().clear();
             }
             let (scope, ()) = holder.run(|| Scope::new(|| build(next).mount(&group)));
             *active.borrow_mut() = Some((next, scope));
@@ -346,6 +355,7 @@ where
             }
             if let Some((_, old)) = active.borrow_mut().take() {
                 old.dispose();
+                group.slots.inner.borrow_mut().clear();
             }
             let cloned = next.clone();
             let (scope, ()) = holder.run(|| Scope::new(|| render(cloned).mount(&group)));
@@ -359,14 +369,11 @@ where
 pub fn dynamic_view<V: View>(render: impl Fn() -> V + 'static) -> AnyView {
     AnyView(Box::new(move |ctx| {
         let group = ctx.subgroup();
-        let (holder, ()) = Scope::new(|| ());
-        let active: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+        // The effect owns each render and cleans it up before the next run.
+        // Calling render through Scope::run would suppress dependency tracking.
         effect(move || {
-            if let Some(old) = active.borrow_mut().take() {
-                old.dispose();
-            }
-            let (scope, ()) = holder.run(|| Scope::new(|| render().mount(&group)));
-            *active.borrow_mut() = Some(scope);
+            group.slots.inner.borrow_mut().clear();
+            render().mount(&group);
         });
     }))
 }
@@ -448,8 +455,18 @@ where
                     Plan::Create(item) => {
                         let row_ctx = container.at_group(idx, row_slots.clone());
                         let cloned = item.clone();
-                        let (scope, ()) =
-                            holder.run(|| Scope::new(|| render(cloned).mount(&row_ctx)));
+                        let (scope, ()) = holder.run(|| {
+                            Scope::new(|| {
+                                // A broken row must not unwind the entire reconciliation and
+                                // strand previously mounted rows outside the next diff.
+                                mount_component(
+                                    "List item",
+                                    Default::default(),
+                                    || render(cloned).into_any(),
+                                    &row_ctx,
+                                );
+                            })
+                        });
                         flat_cursor += row_slots.count();
                         final_rows.push(Row { item, scope, slots: row_slots });
                     }

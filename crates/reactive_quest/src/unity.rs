@@ -1,10 +1,12 @@
 //! Unity implementation of `reactive_quest_core::Backend`.
 
+mod graphics;
 use crate::{
     bsml, input,
     log::error,
     runtime::{Game, RootId},
 };
+use bs_cordl::HMUI::{HoverHint, Interactable};
 use bs_cordl::{
     HMUI::{CurvedTextMeshPro, ImageView, Touchable},
     TMPro::{FontStyles, TextAlignmentOptions},
@@ -32,8 +34,29 @@ fn next_key() -> UnityNodeKey {
     UnityNodeKey(NEXT_KEY.fetch_add(1, Ordering::Relaxed))
 }
 
+/// Own an object until all fallible setup steps have completed.
+pub(crate) struct PendingObject(pub Gc<GameObject>);
+
+impl PendingObject {
+    pub fn commit(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for PendingObject {
+    fn drop(&mut self) {
+        if !self.0.is_null()
+            && let Ok(obj) = self.0.cast::<Object>()
+        {
+            let _ = Object::Destroy_Object1(obj);
+        }
+    }
+}
+
 pub fn add_component<T: RefType>(mut go: Gc<GameObject>) -> Game<Gc<T>> {
-    Ok(go.AddComponent_Type0(bsml::cs_type::<T>())?.cast().unwrap())
+    let component = go.AddComponent_Type0(bsml::cs_type::<T>())?;
+    assert!(!component.is_null(), "Unity failed to add {}", std::any::type_name::<T>());
+    Ok(component.cast().expect("unexpected Unity component type"))
 }
 
 pub fn get_or_add_component<T: RefType>(mut go: Gc<GameObject>) -> Game<Gc<T>> {
@@ -84,9 +107,31 @@ pub struct UnityNodeInner {
     pub trigger: Option<SafePtr<EventTrigger>>,
     pub touchable: Option<SafePtr<Touchable>>,
     pub canvas_group: Option<SafePtr<CanvasGroup>>,
+    image: graphics::OwnedSprite,
+    clip: Option<(SafePtr<ImageView>, SafePtr<bs_cordl::UnityEngine::UI::Mask>)>,
+    hint: Option<SafePtr<HoverHint>>,
     pub base_color: Option<Color>,
     pub hovered: bool,
     pub pressed: bool,
+}
+
+impl UnityNodeInner {
+    fn raycast(&mut self, enabled: bool) -> Game {
+        if let Some(img) = self.graphic.as_ref().filter(|g| g.is_awake()) {
+            img.as_gc().set_raycastTarget(enabled)?;
+        } else if let Some(tmp) = self.text.as_ref().filter(|t| t.is_awake()) {
+            tmp.as_gc().set_raycastTarget(enabled)?;
+        } else {
+            if enabled && self.touchable.is_none() {
+                self.touchable =
+                    Some(add_component::<Touchable>(self.game_object.as_gc())?.into_safe_ptr());
+            }
+            if let Some(touch) = self.touchable.as_ref().filter(|t| t.is_awake()) {
+                touch.as_gc().set_enabled(enabled)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -110,6 +155,9 @@ impl UnityNode {
                 trigger: None,
                 touchable: None,
                 canvas_group: None,
+                image: Default::default(),
+                clip: None,
+                hint: None,
                 base_color: None,
                 hovered: false,
                 pressed: false,
@@ -145,13 +193,52 @@ impl UnityNode {
 pub struct UnityBackend {
     root_id: RootId,
     root_transform: SafePtr<Transform>,
+    click_signal: Option<SafePtr<bs_cordl::GlobalNamespace::Signal>>,
+    rounded: graphics::OwnedSprite,
     measurer: Option<SafePtr<CurvedTextMeshPro>>,
     measurer_go: Option<SafePtr<GameObject>>,
 }
 
 impl UnityBackend {
     pub fn new(root_id: RootId, root_transform: SafePtr<Transform>) -> Self {
-        UnityBackend { root_id, root_transform, measurer: None, measurer_go: None }
+        UnityBackend {
+            root_id,
+            root_transform,
+            click_signal: None,
+            rounded: Default::default(),
+            measurer: None,
+            measurer_go: None,
+        }
+    }
+
+    // Use the menu's existing button event so the game controls volume and effects.
+    fn play_click(&mut self) -> Game {
+        use bs_cordl::{GlobalNamespace::MenuShockwave, UnityEngine::Resources};
+        if let Some(event) = self.click_signal.as_ref().filter(|e| e.is_awake()) {
+            event.as_gc().Raise()?;
+            return Ok(());
+        }
+        let menus = Resources::FindObjectsOfTypeAll_Type0(bsml::cs_type::<MenuShockwave>())?;
+        if menus.is_null() {
+            return Ok(());
+        }
+        for obj in menus.as_slice().iter().filter(|obj| !obj.is_null()) {
+            let Ok(menu) = obj.cast::<MenuShockwave>() else {
+                continue;
+            };
+            let events = menu._buttonClickEvents;
+            if !events.is_null()
+                && let Some(&mut_event) = events.as_slice().last().filter(|e| !e.is_null())
+            {
+                let event = mut_event.into_safe_ptr();
+                if event.is_awake() {
+                    event.as_gc().Raise()?;
+                    self.click_signal = Some(event);
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn ensure_measurer(&mut self) -> Game<Gc<CurvedTextMeshPro>> {
@@ -162,6 +249,7 @@ impl UnityBackend {
             return Ok(Gc::null());
         }
         let mut go = GameObject::New_Il2CppString0(Il2CppString::new("RQ_Measurer"))?;
+        let pending = PendingObject(go);
         go.SetActive(false)?;
         let mut tmp = add_component::<CurvedTextMeshPro>(go)?;
         tmp.set_font(bsml::font())?;
@@ -173,6 +261,7 @@ impl UnityBackend {
         go.SetActive(true)?;
         self.measurer = Some(tmp.into_safe_ptr());
         self.measurer_go = Some(go.into_safe_ptr());
+        pending.commit();
         Ok(tmp)
     }
 
@@ -192,22 +281,14 @@ impl UnityBackend {
             NodeKind::PrimaryButton => "RQ_PrimaryButton",
         };
         let mut go = GameObject::New_Il2CppString0(Il2CppString::new(name))?;
-        let starts_inactive = matches!(kind, NodeKind::Label);
-        if starts_inactive {
+        let pending = PendingObject(go);
+        if kind == NodeKind::Label {
             go.SetActive(false)?;
         }
-
-        let mut rect = match kind {
-            NodeKind::Container => add_component::<RectTransform>(go)?,
-            NodeKind::Panel | NodeKind::Image | NodeKind::Button | NodeKind::PrimaryButton => {
-                // Adding ImageView automatically adds RectTransform.
-                add_component::<RectTransform>(go)?
-            }
-            NodeKind::Label => add_component::<RectTransform>(go)?,
-        };
-
+        let mut rect = add_component::<RectTransform>(go)?;
         let parent_rect = parent.inner.borrow().rect.clone();
-        if parent_rect.is_awake() {
+        assert!(parent_rect.is_awake(), "cannot mount under a destroyed Unity parent");
+        {
             let parent_tf: Gc<Transform> =
                 parent_rect.as_gc().cast().expect("RectTransform is a Transform");
             rect.SetParent__cordl_bool1(parent_tf, false)?;
@@ -229,7 +310,11 @@ impl UnityBackend {
         match kind {
             NodeKind::Container => {}
             NodeKind::Panel | NodeKind::Image => {
-                let mut img = add_component::<ImageView>(go)?;
+                let mut img = if kind == NodeKind::Image {
+                    graphics::image_child(rect)?
+                } else {
+                    add_component::<ImageView>(go)?
+                };
                 img.set_material(bsml::no_glow_material())?;
                 img.set_raycastTarget(false)?;
                 graphic = Some(img.into_safe_ptr());
@@ -254,18 +339,18 @@ impl UnityBackend {
 
                 let mut btn = add_component::<UButton>(go)?;
                 btn.set_interactable(true)?;
+                add_component::<Interactable>(go)?.set_interactable(true)?;
                 let b_ptr = btn.get_pointer() as usize;
-                input::register_button(b_ptr, self.root_id, key);
                 button_ptr = Some(b_ptr);
 
                 let trig = add_component::<EventTrigger>(go)?;
                 let t_ptr = trig.get_pointer() as usize;
-                input::register_trigger(t_ptr, self.root_id, key, true);
                 trigger_ptr = Some(t_ptr);
                 trigger = Some(trig.into_safe_ptr());
 
                 // Child label centered inside the button.
                 let mut label_go = GameObject::New_Il2CppString0(Il2CppString::new("RQ_BtnLabel"))?;
+                let label_pending = PendingObject(label_go);
                 label_go.SetActive(false)?;
                 let mut tmp = add_component::<CurvedTextMeshPro>(label_go)?;
                 tmp.set_font(bsml::font())?;
@@ -276,6 +361,7 @@ impl UnityBackend {
                 let mut lrt = tmp.get_rectTransform()?;
                 let btn_tf: Gc<Transform> = rect.cast().expect("RectTransform is a Transform");
                 lrt.SetParent__cordl_bool1(btn_tf, false)?;
+                label_pending.commit(); // The button now owns this child.
                 lrt.set_anchorMin(Vector2 { x: 0.0, y: 0.0 })?;
                 lrt.set_anchorMax(Vector2 { x: 1.0, y: 1.0 })?;
                 lrt.set_offsetMin(Vector2 { x: 0.0, y: 0.0 })?;
@@ -285,6 +371,13 @@ impl UnityBackend {
             }
         }
 
+        if let Some(ptr) = button_ptr {
+            input::register_button(ptr, self.root_id, key);
+        }
+        if let Some(ptr) = trigger_ptr {
+            input::register_trigger(ptr, self.root_id, key, true);
+        }
+        pending.commit();
         Ok(UnityNode {
             key,
             inner: Rc::new(RefCell::new(UnityNodeInner {
@@ -298,6 +391,9 @@ impl UnityBackend {
                 trigger,
                 touchable: None,
                 canvas_group: None,
+                image: Default::default(),
+                clip: None,
+                hint: None,
                 base_color: None,
                 hovered: false,
                 pressed: false,
@@ -343,9 +439,6 @@ impl UnityBackend {
             }
             Change::Visible(v) => {
                 inner.game_object.as_gc().SetActive(v)?;
-                if !v && let Some(ptr) = inner.trigger_ptr {
-                    input::clear_if_active(ptr);
-                }
             }
             Change::Alpha(a) => {
                 if inner.canvas_group.is_none() {
@@ -364,12 +457,8 @@ impl UnityBackend {
             Change::Interactive(interactive) => {
                 if interactive && inner.trigger.is_none() {
                     let go = inner.game_object.as_gc();
-                    if let Some(img) = inner.graphic.as_ref().filter(|g| g.is_awake()) {
-                        img.as_gc().set_raycastTarget(true)?;
-                    } else if inner.touchable.is_none() {
-                        let touch = add_component::<Touchable>(go)?;
-                        inner.touchable = Some(touch.into_safe_ptr());
-                    }
+                    inner.raycast(true)?;
+                    add_component::<Interactable>(go)?.set_interactable(true)?;
                     let trig = add_component::<EventTrigger>(go)?;
                     let t_ptr = trig.get_pointer() as usize;
                     let is_btn = matches!(inner.kind, NodeKind::Button | NodeKind::PrimaryButton);
@@ -378,8 +467,25 @@ impl UnityBackend {
                     inner.trigger = Some(trig.into_safe_ptr());
                 }
             }
-            Change::Radius(_) | Change::Image(_) | Change::Tooltip(_) => {
-                // Rounded sprites, asset decoding, and tooltips arrive in Milestones 6–7.
+            Change::Radius(radius) => graphics::set_radius(&mut inner, &mut self.rounded, radius)?,
+            Change::Image(source) => graphics::set_source(&mut inner, source)?,
+            Change::Tooltip(text) => {
+                if text.is_some() && inner.hint.is_none() {
+                    let controller = bsml::hover_hint_controller();
+                    if controller.is_null() {
+                        return Ok(());
+                    }
+                    let mut hint = add_component::<HoverHint>(inner.game_object.as_gc())?;
+                    hint._hoverHintController = controller;
+                    inner.hint = Some(hint.into_safe_ptr());
+                }
+                if let Some(hint) = inner.hint.as_ref().filter(|h| h.is_awake()) {
+                    let mut hint = hint.as_gc();
+                    hint.set_text(Il2CppString::new(text.as_deref().unwrap_or_default()))?;
+                    hint.set_enabled(text.is_some())?;
+                    let raycast = text.is_some() || inner.trigger.is_some();
+                    inner.raycast(raycast)?;
+                }
             }
         }
         Ok(())
@@ -400,13 +506,10 @@ impl Backend for UnityBackend {
     type Node = UnityNode;
 
     fn create(&mut self, kind: NodeKind, parent: &Self::Node, index: usize) -> Self::Node {
-        match self.create_inner(kind, parent, index) {
-            Ok(node) => node,
-            Err(e) => {
-                error!("UnityBackend::create({kind:?}) failed: {e:?}");
-                parent.clone()
-            }
-        }
+        // Never alias a failed child to its parent: disposing it would destroy the parent.
+        // The component boundary rolls back the partial tree and reports the failure.
+        self.create_inner(kind, parent, index)
+            .unwrap_or_else(|e| panic!("UnityBackend::create({kind:?}) failed: {e:?}"))
     }
 
     fn move_to(&mut self, node: &Self::Node, index: usize) {
@@ -489,8 +592,13 @@ impl Backend for UnityBackend {
         })
     }
 
-    fn feedback(&mut self, _kind: Feedback) {
-        // Tactile/audio click feedback arrives in Milestone 7.
+    fn feedback(&mut self, kind: Feedback) {
+        // VRInputModule handles haptics for the actual hovering hand via Interactable.
+        if kind == Feedback::Click
+            && let Err(e) = self.play_click()
+        {
+            error!("menu click feedback failed: {e:?}");
+        }
     }
 
     fn raw_handle(&self, node: &Self::Node) -> Option<Box<dyn std::any::Any>> {

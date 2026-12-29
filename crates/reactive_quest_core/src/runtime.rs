@@ -136,6 +136,13 @@ pub fn claim_thread() {
 
 /// This thread's table, made on first use.
 #[track_caller]
+#[cfg_attr(
+    target_os = "android",
+    allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the Android thread_local! expansion triggers this even with a const initializer"
+    )
+)]
 pub(crate) fn rt() -> &'static Runtime {
     // `const`-initialized and `Copy` (no destructor) so Android uses native ELF TLS instead of
     // consuming one of bionic's 128 `pthread_key_t` slots.

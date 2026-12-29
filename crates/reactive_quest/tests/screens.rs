@@ -230,3 +230,18 @@ fn desktop_screen_floating_setup_tab_and_mount_standins_compile_and_behave() {
     badge.unmount();
     assert!(!badge.is_alive());
 }
+
+#[test]
+fn raw_failure_reports_error_and_keeps_siblings() {
+    let ui = testing::mount(|| {
+        ui! {
+            Column {
+                Raw(|_| panic!("raw setup failed"))
+                Label("sibling")
+            }
+        }
+    });
+    assert!(ui.contains_text("Raw error: raw setup failed"));
+    assert!(ui.has_text("sibling"));
+    assert_eq!(ui.frame().panics.len(), 1);
+}

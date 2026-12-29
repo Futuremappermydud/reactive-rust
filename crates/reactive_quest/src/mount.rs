@@ -3,7 +3,7 @@
 
 use crate::{
     runtime::{self, Game, RootId, guard},
-    unity::{add_component, get_or_add_component},
+    unity::{PendingObject, add_component, get_or_add_component},
 };
 use bs_cordl::UnityEngine::{GameObject, RectTransform, Transform, Vector2};
 use quest_hook::libil2cpp::{Gc, Il2CppString};
@@ -66,6 +66,7 @@ fn mount_inner(parent: Gc<GameObject>, view: AnyView) -> Game<RootId> {
     let parent_tf: Gc<Transform> = parent_rect.cast().expect("RectTransform is a Transform");
 
     let wrapper = GameObject::New_Il2CppString0(Il2CppString::new("RQ_Mount"))?;
+    let pending = PendingObject(wrapper);
     let mut rect = add_component::<RectTransform>(wrapper)?;
     rect.SetParent__cordl_bool1(parent_tf, false)?;
     rect.set_anchorMin(Vector2 { x: 0.0, y: 0.0 })?;
@@ -73,5 +74,12 @@ fn mount_inner(parent: Gc<GameObject>, view: AnyView) -> Game<RootId> {
     rect.set_offsetMin(Vector2 { x: 0.0, y: 0.0 })?;
     rect.set_offsetMax(Vector2 { x: 0.0, y: 0.0 })?;
 
-    runtime::mount_root_with_options(wrapper.into_safe_ptr(), rect.into_safe_ptr(), view, true)
+    let id = runtime::mount_root_with_options(
+        wrapper.into_safe_ptr(),
+        rect.into_safe_ptr(),
+        view,
+        true,
+    )?;
+    pending.commit();
+    Ok(id)
 }

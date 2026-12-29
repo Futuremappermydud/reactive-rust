@@ -130,11 +130,13 @@ impl Drop for Function {
     }
 }
 
+type TabCallback = Rc<dyn Fn(Gc<GameObject>, bool)>;
+
 /// libc++ backing object for `std::function<void(UnityEngine::GameObject*, bool)>`.
 #[repr(C)]
 struct ObjectTab {
     methods: &'static MethodsTab,
-    callback: ManuallyDrop<Rc<dyn Fn(Gc<GameObject>, bool)>>,
+    callback: ManuallyDrop<TabCallback>,
 }
 
 #[repr(C)]
@@ -201,7 +203,7 @@ unsafe extern "C" fn target_type_tab(_: *const ObjectTab) -> *const c_void {
 }
 
 impl ObjectTab {
-    fn boxed(f: Rc<dyn Fn(Gc<GameObject>, bool)>) -> *mut ObjectTab {
+    fn boxed(f: TabCallback) -> *mut ObjectTab {
         Box::into_raw(Box::new(ObjectTab {
             methods: &TABLE_TAB.methods,
             callback: ManuallyDrop::new(f),
@@ -219,7 +221,7 @@ struct FunctionTab {
 const _: () = assert!(size_of::<FunctionTab>() == 48 && offset_of!(FunctionTab, object) == 32);
 
 impl FunctionTab {
-    fn new(f: Rc<dyn Fn(Gc<GameObject>, bool)>) -> Self {
+    fn new(f: TabCallback) -> Self {
         FunctionTab { inline: [0; 4], object: ObjectTab::boxed(f) }
     }
 }
@@ -245,6 +247,8 @@ unsafe extern "C-unwind" {
     fn create_view_controller(ty: Gc<System::Type>) -> Gc<ViewController>;
     #[link_name = "_ZN4BSML7Helpers22GetMainFlowCoordinatorEv"]
     fn get_main_flow_coordinator() -> Gc<FlowCoordinator>;
+    #[link_name = "_ZN4BSML7Helpers22GetHoverHintControllerEv"]
+    fn get_hover_hint_controller() -> Gc<bs_cordl::HMUI::HoverHintController>;
     #[link_name = "_ZN4BSML7Helpers15GetMainTextFontEv"]
     fn get_main_text_font() -> Gc<TMP_FontAsset>;
     #[link_name = "_ZN4BSML7Helpers21GetMainUIFontMaterialEv"]
@@ -265,7 +269,7 @@ pub fn cs_type<T: Type>() -> Gc<System::Type> {
 /// Adds a button to BSML's mod menu.
 pub fn menu_button(text: &str, hint: &str, on_click: impl Fn() -> Game + 'static) {
     let label = text.to_string();
-    let mut callback = Function::new(Rc::new(move || guard(&label, || on_click())));
+    let mut callback = Function::new(Rc::new(move || guard(&label, &on_click)));
     unsafe { register_menu_button(Str::new(text), Str::new(hint), (&raw mut callback).cast()) };
 }
 
@@ -304,4 +308,8 @@ pub fn no_glow_material() -> Gc<Material> {
 
 pub fn physics_raycaster() -> Gc<PhysicsRaycasterWithCache> {
     unsafe { get_physics_raycaster_with_cache() }
+}
+
+pub fn hover_hint_controller() -> Gc<bs_cordl::HMUI::HoverHintController> {
+    unsafe { get_hover_hint_controller() }
 }

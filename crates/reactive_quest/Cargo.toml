@@ -1,13 +1,15 @@
 [package]
 name = "reactive_quest"
-version = "0.0.0"
-edition = "2024"
-license = "MIT"
+description = "Reactive UI components and Unity bindings for Beat Saber Quest mods"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "../../README.md"
 publish = false
 
 [dependencies]
-reactive_quest_core = { path = "../reactive_quest_core" }
-reactive_quest_macros = { path = "../reactive_quest_macros" }
+reactive_quest_core = { version = "=0.1.0-alpha.1", path = "../reactive_quest_core" }
+reactive_quest_macros = { version = "=0.1.0-alpha.1", path = "../reactive_quest_macros" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 quest_hook = { git = "https://github.com/QuestPackageManager/quest-hook-rs.git", default-features = false, features = ["il2cpp_v39", "flamingo", "cache"] }
@@ -17,6 +19,24 @@ git = "https://github.com/QuestPackageManager/bs-cordl-rust.git"
 tag = "v4700.3.0"
 features = [
     "derive_Clone",
+    "HMUI+HoverHint",
+    "HMUI+HoverHintController",
+    "HMUI+Interactable",
+    "MenuShockwave",
+    "Signal",
+    "UnityEngine+Behaviour",
+    "UnityEngine+ImageConversion",
+    "UnityEngine+Resources",
+    "UnityEngine+Sprite",
+    "UnityEngine+SpriteMeshType",
+    "UnityEngine+Texture",
+    "UnityEngine+Texture2D",
+    "UnityEngine+TextureFormat",
+    "UnityEngine+TextureWrapMode",
+    "UnityEngine+UI+Image",
+    "UnityEngine+UI+Image+Type",
+    "UnityEngine+UI+Mask",
+    "UnityEngine+Vector4",
     "HMUI+CurvedCanvasSettings",
     "HMUI+CurvedTextMeshPro",
     "HMUI+FlowCoordinator",

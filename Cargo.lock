@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "reactive_quest"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "bs_cordl",
  "quest_hook",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "reactive_quest_core"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "reactive_quest_macros",
  "slotmap",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "reactive_quest_macros"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

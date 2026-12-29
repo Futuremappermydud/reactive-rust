@@ -609,6 +609,7 @@ pub struct Button {
     common: CommonProps,
     font_size: Option<Prop<f32>>,
     color: Option<Prop<Color>>,
+    radius: Prop<f32>,
 }
 
 impl Button {
@@ -618,11 +619,18 @@ impl Button {
             common: CommonProps::default(),
             font_size: None,
             color: None,
+            radius: Prop::constant(1.5),
         }
     }
 
     pub fn font_size(mut self, v: impl IntoProp<f32>) -> Self {
         self.font_size = Some(v.into_prop());
+        self
+    }
+
+    /// Corner radius in UI units. Use zero for square corners.
+    pub fn radius(mut self, radius: impl IntoProp<f32>) -> Self {
+        self.radius = radius.into_prop();
         self
     }
 
@@ -637,6 +645,8 @@ impl View for Button {
     fn mount(self, ctx: &MountCtx) {
         let node = ctx.create_node(NodeKind::Button);
         self.common.apply(ctx, node);
+        let host = ctx.host.clone();
+        self.radius.apply(move |v| host.borrow_mut().set(node, Change::Radius(v)));
         let host = ctx.host.clone();
         self.text.apply(move |s| host.borrow_mut().set(node, Change::Text(s)));
         if let Some(font_size) = self.font_size {
@@ -656,6 +666,7 @@ pub struct PrimaryButton {
     common: CommonProps,
     font_size: Option<Prop<f32>>,
     color: Option<Prop<Color>>,
+    radius: Prop<f32>,
 }
 
 impl PrimaryButton {
@@ -665,11 +676,18 @@ impl PrimaryButton {
             common: CommonProps::default(),
             font_size: None,
             color: None,
+            radius: Prop::constant(1.5),
         }
     }
 
     pub fn font_size(mut self, v: impl IntoProp<f32>) -> Self {
         self.font_size = Some(v.into_prop());
+        self
+    }
+
+    /// Corner radius in UI units. Use zero for square corners.
+    pub fn radius(mut self, radius: impl IntoProp<f32>) -> Self {
+        self.radius = radius.into_prop();
         self
     }
 
@@ -684,6 +702,8 @@ impl View for PrimaryButton {
     fn mount(self, ctx: &MountCtx) {
         let node = ctx.create_node(NodeKind::PrimaryButton);
         self.common.apply(ctx, node);
+        let host = ctx.host.clone();
+        self.radius.apply(move |v| host.borrow_mut().set(node, Change::Radius(v)));
         let host = ctx.host.clone();
         self.text.apply(move |s| host.borrow_mut().set(node, Change::Text(s)));
         if let Some(font_size) = self.font_size {
@@ -740,3 +760,6 @@ impl View for Custom {
         self.children.mount(&child_ctx);
     }
 }
+
+mod controls;
+pub use controls::*;

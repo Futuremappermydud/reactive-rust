@@ -8,7 +8,10 @@ use crate::{
     view::{MountCtx, View},
 };
 use slotmap::{SlotMap, new_key_type};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 new_key_type! {
     pub struct TestNodeKey;
@@ -199,6 +202,8 @@ pub struct TestUi {
     host: Rc<RefCell<BackendHost<TestBackend>>>,
     scope: Option<Scope>,
     viewport: Size,
+    hovered: Cell<Option<NodeId>>,
+    pressed: Cell<Option<NodeId>>,
 }
 
 /// Mounts a view in a desktop [`TestBackend`] with a default 100 × 100 viewport.
@@ -218,13 +223,20 @@ pub fn mount_in<V: View>(viewport: Size, build: impl FnOnce() -> V) -> TestUi {
         view.mount(&ctx);
     });
     host.borrow_mut().layout(viewport);
-    TestUi { host, scope: Some(scope), viewport }
+    TestUi {
+        host,
+        scope: Some(scope),
+        viewport,
+        hovered: Cell::default(),
+        pressed: Cell::default(),
+    }
 }
 
 impl TestUi {
     /// Runs one reactive frame and updates layout.
     pub fn frame(&self) -> FrameReport {
         let report = frame();
+        self.cancel_input(false);
         self.host.borrow_mut().layout(self.viewport);
         report
     }
@@ -287,7 +299,12 @@ impl TestUi {
         self.host.borrow().backend.nodes.len().saturating_sub(1)
     }
 
-    /// Backend counters for verifying minimal updates and `for` row reuse.
+    /// Drains the simulated feedback events in delivery order.
+    pub fn take_feedback(&self) -> Vec<Feedback> {
+        std::mem::take(&mut self.host.borrow_mut().backend.feedback_log)
+    }
+
+    /// Number of nodes created since mount.
     pub fn creates(&self) -> usize {
         self.host.borrow().backend.creates
     }
@@ -331,6 +348,7 @@ impl TestUi {
 
     /// Pauses this UI's root scope (simulating a closed screen sleeping).
     pub fn pause(&self) {
+        self.cancel_input(true);
         if let Some(scope) = &self.scope {
             scope.pause();
         }
@@ -366,34 +384,39 @@ impl TestUi {
         }
     }
 
+    fn cancel_input(&self, all: bool) {
+        for (slot, pressed) in [(&self.pressed, true), (&self.hovered, false)] {
+            if let Some(id) = slot.get()
+                && (all || self.ancestor_chain(id).is_empty())
+            {
+                slot.set(None);
+                let handlers = self.host.borrow().handlers(id);
+                if let Some(h) = handlers {
+                    if pressed {
+                        h.on_release.call(());
+                    } else {
+                        h.on_hover.call(false);
+                    }
+                }
+            }
+        }
+    }
+
     fn ancestor_chain(&self, start: NodeId) -> Vec<NodeId> {
+        if self.is_paused() {
+            return Vec::new();
+        }
         let host = self.host.borrow();
         let mut chain = Vec::new();
         let mut cur = Some(start);
         while let Some(id) = cur {
+            if !host.layout_props(id).is_some_and(|p| p.visible) {
+                return Vec::new();
+            }
             chain.push(id);
-            let Some(&key) = host.backend_node(id) else { break };
-            let parent_key = host.backend.get(key).and_then(|d| d.parent);
-            cur = parent_key.and_then(|pk| self.node_id_for_key(&host, host.root(), pk));
+            cur = host.parent_of(id);
         }
         chain
-    }
-
-    fn node_id_for_key(
-        &self,
-        host: &BackendHost<TestBackend>,
-        cur: NodeId,
-        target: TestNodeKey,
-    ) -> Option<NodeId> {
-        if host.backend_node(cur) == Some(&target) {
-            return Some(cur);
-        }
-        for &child in host.children_of(cur) {
-            if let Some(found) = self.node_id_for_key(host, child, target) {
-                return Some(found);
-            }
-        }
-        None
     }
 }
 
@@ -443,6 +466,7 @@ impl TestNode<'_> {
             h.on_click.is_some().then_some(h.on_click)
         });
         if let Some(cb) = handler {
+            self.ui.host.borrow_mut().feedback(Feedback::Click);
             cb.call(());
         }
         self.ui.frame()
@@ -450,11 +474,23 @@ impl TestNode<'_> {
 
     /// Simulates hovering (`true` = enter, `false` = exit), then runs a frame.
     pub fn hover(&self, inside: bool) -> FrameReport {
+        if inside
+            && self
+                .ui
+                .ancestor_chain(self.id)
+                .into_iter()
+                .any(|id| self.ui.host.borrow().handlers(id).is_some_and(|h| h.any()))
+        {
+            self.ui.host.borrow_mut().feedback(Feedback::Hover);
+        }
         let handler = self.ui.ancestor_chain(self.id).into_iter().find_map(|id| {
             let h = self.ui.host.borrow().handlers(id)?;
-            h.on_hover.is_some().then_some(h.on_hover)
+            h.on_hover.is_some().then_some((id, h.on_hover))
         });
-        if let Some(cb) = handler {
+        if let Some((id, cb)) = handler {
+            if inside || self.ui.hovered.get() == Some(id) {
+                self.ui.hovered.set(inside.then_some(id));
+            }
             cb.call(inside);
         }
         self.ui.frame()
@@ -464,9 +500,10 @@ impl TestNode<'_> {
     pub fn press(&self) -> FrameReport {
         let handler = self.ui.ancestor_chain(self.id).into_iter().find_map(|id| {
             let h = self.ui.host.borrow().handlers(id)?;
-            h.on_press.is_some().then_some(h.on_press)
+            h.on_press.is_some().then_some((id, h.on_press))
         });
-        if let Some(cb) = handler {
+        if let Some((id, cb)) = handler {
+            self.ui.pressed.set(Some(id));
             cb.call(());
         }
         self.ui.frame()
@@ -476,10 +513,25 @@ impl TestNode<'_> {
     pub fn release(&self) -> FrameReport {
         let handler = self.ui.ancestor_chain(self.id).into_iter().find_map(|id| {
             let h = self.ui.host.borrow().handlers(id)?;
-            h.on_release.is_some().then_some(h.on_release)
+            h.on_release.is_some().then_some((id, h.on_release))
+        });
+        if let Some((id, cb)) = handler {
+            if self.ui.pressed.get() == Some(id) {
+                self.ui.pressed.set(None);
+            }
+            cb.call(());
+        }
+        self.ui.frame()
+    }
+
+    /// Simulates dragging on this node, then runs a frame.
+    pub fn drag(&self, dx: f32, dy: f32) -> FrameReport {
+        let handler = self.ui.ancestor_chain(self.id).into_iter().find_map(|id| {
+            let h = self.ui.host.borrow().handlers(id)?;
+            h.on_drag.is_some().then_some(h.on_drag)
         });
         if let Some(cb) = handler {
-            cb.call(());
+            cb.call((dx, dy));
         }
         self.ui.frame()
     }

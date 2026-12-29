@@ -282,8 +282,11 @@ pub struct Point {
 /// An image source for `Image`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageSource {
+    /// A Unity Resources path or exact loaded sprite name.
     Asset(&'static str),
+    /// Encoded PNG or JPEG data. See [`asset!`](crate::asset).
     Bytes(&'static [u8]),
+    /// An owned Resources path or loaded sprite name.
     Named(String),
 }
 
@@ -297,4 +300,12 @@ impl From<String> for ImageSource {
     fn from(name: String) -> Self {
         ImageSource::Named(name)
     }
+}
+
+/// Embeds a PNG or JPEG relative to the Rust source file, without runtime filesystem access.
+#[macro_export]
+macro_rules! asset {
+    ($path:expr $(,)?) => {
+        $crate::ImageSource::Bytes(include_bytes!($path))
+    };
 }

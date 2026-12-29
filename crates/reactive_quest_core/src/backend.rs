@@ -263,7 +263,12 @@ impl<B: Backend> Host for BackendHost<B> {
     fn move_to(&mut self, node: NodeId, parent: NodeId, index: usize) {
         let Some(p) = self.meta.get_mut(parent) else { return };
         if let Some(pos) = p.children.iter().position(|&c| c == node) {
+            if pos == index {
+                return;
+            }
             p.children.remove(pos);
+        } else {
+            return;
         }
         let clamped = index.min(p.children.len());
         p.children.insert(clamped, node);

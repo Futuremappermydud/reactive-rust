@@ -708,7 +708,14 @@ fn measure_leaf_node<B: Backend>(
         *measure_misses += 1;
         let spec = TextSpec { text: text.to_string(), font_size: m.font_size, style: m.font_style };
         let sz = backend.measure_text(&spec, max_width);
-        text_cache.insert(cache_key, sz);
+        // Live counters and clocks can generate distinct strings indefinitely.
+        const MAX_CACHE_ENTRIES: usize = 2048;
+        if text.len() <= 4096 {
+            if text_cache.len() >= MAX_CACHE_ENTRIES {
+                text_cache.clear();
+            }
+            text_cache.insert(cache_key, sz);
+        }
         sz
     };
 
@@ -831,7 +838,7 @@ fn to_taffy_style(props: &LayoutProps, parent_is_stack: bool) -> tf::Style {
     };
 
     let grid_template_columns = match props.mode {
-        ContainerMode::Grid { columns } => vec![tf::fr(1.0_f32); columns.max(1)],
+        ContainerMode::Grid { columns } => vec![tf::fr(1.0_f32); columns.clamp(1, 1024)],
         _ => Vec::new(),
     };
 

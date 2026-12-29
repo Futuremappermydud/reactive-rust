@@ -1,8 +1,10 @@
 [package]
 name = "reactive_quest_macros"
-version = "0.0.0"
-edition = "2024"
-license = "MIT"
+description = "Component and UI procedural macros for reactive_quest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "../../README.md"
 publish = false
 
 [lib]

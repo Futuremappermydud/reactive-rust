@@ -146,7 +146,7 @@ impl_static_prop! {
     f64 => f32: |v| v as f32;
     bool => bool: |v| v;
     usize => usize: |v| v;
-    i32 => usize: |v| v as usize;
+    i32 => usize: |v| v.max(0) as usize;
     u32 => usize: |v| v as usize;
     Color => Color: |v| v;
     Length => Length: |v| v;

@@ -22,7 +22,8 @@ pub use backend::{Backend, Change, Feedback, NodeKind, TextSpec};
 pub use derived::{Derived, derived};
 pub use effect::effect;
 pub use elements::{
-    Button, Column, CommonProps, Custom, Grid, Image, Label, Panel, PrimaryButton, Row, Stack,
+    Button, Column, CommonProps, Custom, Dropdown, Grid, Image, Label, Panel, PressState,
+    Pressable, PrimaryButton, Row, Setting, Slider, Stack, Toggle, press_state,
 };
 pub use global::{Global, global};
 pub use layout::{Item, LayoutRule, Space, fit};

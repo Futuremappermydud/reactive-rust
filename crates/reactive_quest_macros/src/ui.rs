@@ -180,8 +180,9 @@ fn parse_view_expr(input: ParseStream) -> syn::Result<Expr> {
 
 fn known_positional_arity(name: &str) -> Option<usize> {
     match name {
-        "Column" | "Row" | "Panel" | "Stack" | "Grid" => Some(0),
-        "Label" | "Image" | "Button" | "PrimaryButton" | "Custom" => Some(1),
+        "Column" | "Row" | "Panel" | "Stack" | "Grid" | "Pressable" => Some(0),
+        "Label" | "Image" | "Button" | "PrimaryButton" | "Custom" | "Toggle" | "Setting"
+        | "Slider" | "Dropdown" => Some(1),
         _ => None,
     }
 }
@@ -739,6 +740,11 @@ fn is_reactive_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Lit(_) | Expr::Path(_) | Expr::Closure(_) | Expr::Macro(_) => false,
         Expr::Tuple(t) => t.elems.iter().any(is_reactive_expr),
+        Expr::Array(a) => a.elems.iter().any(is_reactive_expr),
+        Expr::Range(r) => {
+            r.start.as_deref().is_some_and(is_reactive_expr)
+                || r.end.as_deref().is_some_and(is_reactive_expr)
+        }
         Expr::Reference(r) => is_reactive_expr(&r.expr),
         Expr::Field(f) => is_reactive_expr(&f.base),
         Expr::Paren(p) => is_reactive_expr(&p.expr),

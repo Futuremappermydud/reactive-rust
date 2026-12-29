@@ -209,6 +209,7 @@ pub fn mount_root(
 
 pub fn set_root_active(id: RootId, active: bool) {
     if !active {
+        input::cancel_inactive(Some(id));
         // Section 5.8: deliver any last changes before putting the screen to sleep.
         deliver_frame_and_log();
     }
@@ -298,15 +299,16 @@ fn step_frame() -> Game {
     // 2. Deliver reactive updates.
     deliver_frame_and_log();
 
+    input::cancel_inactive(None);
+
     // 3. Recompute layout for active roots whose tree or size changed.
-    let active_roots: Vec<(Rc<RefCell<BackendHost<UnityBackend>>>, SafePtr<RectTransform>)> = ROOTS
-        .with(|roots| {
-            roots
-                .values()
-                .filter(|r| r.active && r.root_go.is_awake())
-                .map(|r| (r.host.clone(), r.root_rect.clone()))
-                .collect()
-        });
+    let active_roots: Vec<_> = ROOTS.with(|roots| {
+        roots
+            .values()
+            .filter(|r| r.active && r.root_go.is_awake())
+            .map(|r| (r.host.clone(), r.root_rect.clone()))
+            .collect()
+    });
     for (host, rect) in active_roots {
         let viewport = rect_size(&rect);
         host.borrow_mut().layout(viewport);
@@ -332,9 +334,28 @@ fn with_root_host<R>(
     root_id: RootId,
     f: impl FnOnce(&BackendHost<UnityBackend>) -> R,
 ) -> Option<R> {
-    let host = ROOTS.with(|roots| roots.get(&root_id).map(|r| r.host.clone()))?;
-    let borrowed = host.borrow();
+    let host =
+        ROOTS.with(|roots| roots.get(&root_id).filter(|r| r.active).map(|r| r.host.clone()))?;
+    let borrowed = host.try_borrow().ok()?;
     Some(f(&borrowed))
+}
+
+pub fn accepts_input(root_id: RootId, key: UnityNodeKey) -> bool {
+    with_root_host(root_id, |host| {
+        let Some(mut id) = find_node(host, host.root(), key) else {
+            return false;
+        };
+        loop {
+            if !host.layout_props(id).is_some_and(|p| p.visible) {
+                return false;
+            }
+            let Some(parent) = host.parent_of(id) else {
+                return true;
+            };
+            id = parent;
+        }
+    })
+    .unwrap_or(false)
 }
 
 pub fn dispatch_hover(root_id: RootId, key: UnityNodeKey, inside: bool) {
@@ -401,6 +422,16 @@ pub fn dispatch_click(root_id: RootId, key: UnityNodeKey) {
     })
     .flatten();
     if let Some(cb) = action {
+        // Feedback failure must never swallow the mod's action.
+        guard("click feedback", || {
+            let host = ROOTS.with(|roots| roots.get(&root_id).map(|root| root.host.clone()));
+            if let Some(host) = host
+                && let Ok(mut host) = host.try_borrow_mut()
+            {
+                host.feedback(reactive_quest_core::Feedback::Click);
+            }
+            Ok(())
+        });
         cb.call(());
     }
 }

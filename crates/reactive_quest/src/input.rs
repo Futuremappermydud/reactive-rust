@@ -28,6 +28,10 @@ struct ButtonTarget {
     key: UnityNodeKey,
 }
 
+// Unity's screen delta can be in world units on VR controllers. Track hit
+// positions in the dragged control's local coordinates, independently per hand.
+type DragPositions = BTreeMap<(usize, i32), (f32, f32)>;
+static DRAGS: MainThread<DragPositions> = MainThread::new();
 static TRIGGERS: MainThread<BTreeMap<usize, TriggerTarget>> = MainThread::new();
 static BUTTONS: MainThread<BTreeMap<usize, ButtonTarget>> = MainThread::new();
 static HOVERED: MainThread<Option<(usize, TriggerTarget)>> = MainThread::new();
@@ -49,7 +53,18 @@ pub fn register_trigger(ptr: usize, root: RootId, key: UnityNodeKey, is_button: 
 }
 
 pub fn unregister_trigger(ptr: usize) {
-    clear_if_active(ptr);
+    // During destruction the host is already mutably borrowed and handlers are gone.
+    PRESSED.with_mut(|p| {
+        if p.is_some_and(|(k, _)| k == ptr) {
+            *p = None;
+        }
+    });
+    HOVERED.with_mut(|h| {
+        if h.is_some_and(|(k, _)| k == ptr) {
+            *h = None;
+        }
+    });
+    DRAGS.with_mut(|m| m.retain(|(trigger, _), _| *trigger != ptr));
     TRIGGERS.with_mut(|m| m.remove(&ptr));
 }
 
@@ -61,9 +76,17 @@ pub fn unregister_button(ptr: usize) {
     BUTTONS.with_mut(|m| m.remove(&ptr));
 }
 
-/// If a node is hidden or removed while hovered or pressed, send synthetic release/leave events
-/// so nothing gets stuck (section 5.7 step 6).
-pub fn clear_if_active(ptr: usize) {
+/// Run after backend writes release their mutable borrows. Hiding an ancestor also
+/// cancels the interaction. Flush before pausing a root so state is current on resume.
+pub fn cancel_inactive(closing: Option<RootId>) {
+    for (ptr, target) in [PRESSED.with(|p| *p), HOVERED.with(|h| *h)].into_iter().flatten() {
+        if closing == Some(target.root) || !runtime::accepts_input(target.root, target.key) {
+            clear_if_active(ptr);
+        }
+    }
+}
+
+fn clear_if_active(ptr: usize) {
     let was_pressed = PRESSED.with_mut(|p| {
         if p.is_some_and(|(k, _)| k == ptr) { p.take().map(|(_, t)| t) } else { None }
     });
@@ -102,6 +125,22 @@ fn parent_game_object(trigger: &mut EventTrigger) -> Game<Option<Gc<GameObject>>
     Ok((!go.is_null()).then_some(go))
 }
 
+fn drag_position(
+    trigger: &mut EventTrigger,
+    pe: &mut PointerEventData,
+) -> Game<Option<(f32, f32)>> {
+    let hit = pe.get_pointerCurrentRaycast()?;
+    if hit.m_GameObject.is_null() {
+        return Ok(None);
+    }
+    let mut transform = trigger.get_transform()?;
+    if transform.is_null() {
+        return Ok(None);
+    }
+    let local = transform.InverseTransformPoint_Vector3_0(hit.worldPosition)?;
+    Ok((local.x.is_finite() && local.y.is_finite()).then_some((local.x, local.y)))
+}
+
 fn handle_trigger(
     trigger: &mut EventTrigger,
     ptr: usize,
@@ -127,6 +166,13 @@ fn handle_trigger(
             runtime::dispatch_press(target.root, target.key);
         }
         EventTriggerType::PointerUp => {
+            if !event.is_null()
+                && let Ok(mut pe) = event.cast::<PointerEventData>()
+                && !pe.is_null()
+            {
+                let key = (ptr, pe.get_pointerId()?);
+                DRAGS.with_mut(|m| m.remove(&key));
+            }
             PRESSED.with_mut(|p| {
                 if p.is_some_and(|(k, _)| k == ptr) {
                     *p = None;
@@ -137,13 +183,23 @@ fn handle_trigger(
         EventTriggerType::PointerClick => {
             // `Button` / `PrimaryButton` clicks arrive via `UI.Button.Press` so both VR
             // controllers and automated button presses go through one path without double-firing.
-            if !target.is_button {
+            if !target.is_button && runtime::accepts_input(target.root, target.key) {
                 runtime::dispatch_click(target.root, target.key);
             }
         }
         EventTriggerType::InitializePotentialDrag => {
-            if !runtime::has_drag_handler(target.root, target.key)
-                && !event.is_null()
+            if runtime::has_drag_handler(target.root, target.key) {
+                if !event.is_null()
+                    && let Ok(mut pe) = event.cast::<PointerEventData>()
+                    && !pe.is_null()
+                {
+                    let key = (ptr, pe.get_pointerId()?);
+                    DRAGS.with_mut(|m| m.remove(&key));
+                    if let Some(pos) = drag_position(trigger, &mut pe)? {
+                        DRAGS.with_mut(|m| m.insert(key, pos));
+                    }
+                }
+            } else if !event.is_null()
                 && let Some(parent_go) = parent_game_object(trigger)?
             {
                 let h = ExecuteEvents::get_initializePotentialDrag()?;
@@ -160,16 +216,21 @@ fn handle_trigger(
             }
         }
         EventTriggerType::Drag => {
-            let mut handled = false;
-            if !event.is_null()
-                && let Ok(mut pe) = event.cast::<PointerEventData>()
-                && !pe.is_null()
-            {
-                let delta = pe.get_delta()?;
-                handled = runtime::dispatch_drag(target.root, target.key, (delta.x, delta.y));
-            }
-            if !handled
-                && !event.is_null()
+            if runtime::has_drag_handler(target.root, target.key) {
+                if !event.is_null()
+                    && let Ok(mut pe) = event.cast::<PointerEventData>()
+                    && !pe.is_null()
+                {
+                    let key = (ptr, pe.get_pointerId()?);
+                    if let Some((x, y)) = drag_position(trigger, &mut pe)? {
+                        if let Some((old_x, old_y)) = DRAGS.with_mut(|m| m.insert(key, (x, y))) {
+                            runtime::dispatch_drag(target.root, target.key, (x - old_x, y - old_y));
+                        }
+                    } else {
+                        DRAGS.with_mut(|m| m.remove(&key));
+                    }
+                }
+            } else if !event.is_null()
                 && let Some(parent_go) = parent_game_object(trigger)?
             {
                 let h = ExecuteEvents::get_dragHandler()?;
@@ -177,6 +238,13 @@ fn handle_trigger(
             }
         }
         EventTriggerType::EndDrag => {
+            if !event.is_null()
+                && let Ok(mut pe) = event.cast::<PointerEventData>()
+                && !pe.is_null()
+            {
+                let key = (ptr, pe.get_pointerId()?);
+                DRAGS.with_mut(|m| m.remove(&key));
+            }
             if !runtime::has_drag_handler(target.root, target.key)
                 && !event.is_null()
                 && let Some(parent_go) = parent_game_object(trigger)?
@@ -213,7 +281,9 @@ fn button_press(this: &mut UButton) {
     let target = BUTTONS.with(|m| m.get(&ptr).copied());
     if let Some(target) = target {
         guard("button_press", || {
-            runtime::dispatch_click(target.root, target.key);
+            if runtime::accepts_input(target.root, target.key) {
+                runtime::dispatch_click(target.root, target.key);
+            }
             Ok(())
         });
         return;

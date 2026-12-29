@@ -1,11 +1,13 @@
 [package]
 name = "reactive_quest_core"
-version = "0.0.0"
-edition = "2024"
-license = "MIT"
+description = "Signals, layout, controls and a desktop test backend for reactive_quest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "../../README.md"
 publish = false
 
 [dependencies]
-reactive_quest_macros = { path = "../reactive_quest_macros" }
+reactive_quest_macros = { version = "=0.1.0-alpha.1", path = "../reactive_quest_macros" }
 slotmap = "1"
 taffy = "0.7"

@@ -3,5 +3,10 @@ members = ["crates/*", "examples/*"]
 exclude = ["spikes"]
 resolver = "3"
 
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2024"
+license = "MIT"
+
 [profile.release]
 panic = "unwind"
