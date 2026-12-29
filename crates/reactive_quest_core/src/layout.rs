@@ -132,6 +132,7 @@ pub(crate) struct LayoutNodeMeta {
     pub rule: Option<Rc<dyn LayoutRule>>,
     pub last_rect: Option<Rect>,
     pub custom_arranged: Option<(Size, Vec<(NodeId, Rect)>)>,
+    pub on_size: Option<Rc<dyn Fn(Size)>>,
 }
 
 impl LayoutNodeMeta {
@@ -147,6 +148,7 @@ impl LayoutNodeMeta {
             rule: None,
             last_rect: None,
             custom_arranged: None,
+            on_size: None,
         }
     }
 
@@ -432,16 +434,9 @@ impl LayoutEngine {
             Rect::new(layout.location.x, layout.location.y, layout.size.width, layout.size.height)
         };
 
-        let changed = meta.get(node).and_then(|m| m.last_rect) != Some(rect);
-        if let Some(m) = meta.get_mut(node) {
-            m.last_rect = Some(rect);
-        }
-        if changed
-            && parent_id.is_some()
-            && let Some(bn) = backend_nodes.get(node)
-        {
-            backend.place(bn, rect);
-        }
+        // The root belongs to whoever mounted it.
+        let backend_node = parent_id.and_then(|_| backend_nodes.get(node));
+        place_node(node, rect, meta, backend_node, backend);
 
         if is_custom {
             if let Some((arranged_size, item_rects)) = custom_arranged {
@@ -459,14 +454,7 @@ impl LayoutEngine {
                         item_rect.width,
                         item_rect.height,
                     );
-                    let child_changed =
-                        meta.get(child_id).and_then(|m| m.last_rect) != Some(final_rect);
-                    if let Some(cm) = meta.get_mut(child_id) {
-                        cm.last_rect = Some(final_rect);
-                    }
-                    if child_changed && let Some(bn) = backend_nodes.get(child_id) {
-                        backend.place(bn, final_rect);
-                    }
+                    place_node(child_id, final_rect, meta, backend_nodes.get(child_id), backend);
                     // Lay out any descendants of the custom-placed child.
                     let grand_children: Vec<NodeId> =
                         meta.get(child_id).map_or_default(|m| m.children.clone());
@@ -492,6 +480,30 @@ impl LayoutEngine {
         for child in children {
             self.place_subtree(child, true, meta, backend_nodes, backend);
         }
+    }
+}
+
+/// Remembers where a node is, and passes on what changed.
+fn place_node<B: Backend>(
+    node: NodeId,
+    rect: Rect,
+    meta: &mut SecondaryMap<NodeId, LayoutNodeMeta>,
+    backend_node: Option<&B::Node>,
+    backend: &mut B,
+) {
+    let Some(m) = meta.get_mut(node) else { return };
+    let before = m.last_rect.replace(rect);
+    if before == Some(rect) {
+        return;
+    }
+    if let Some(bn) = backend_node {
+        backend.place(bn, rect);
+    }
+    let size = Size::new(rect.width, rect.height);
+    if let Some(on_size) = &m.on_size
+        && before.is_none_or(|b| Size::new(b.width, b.height) != size)
+    {
+        on_size(size);
     }
 }
 

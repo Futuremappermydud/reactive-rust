@@ -18,12 +18,13 @@ pub mod testing;
 pub mod types;
 pub mod view;
 
-pub use backend::{Backend, Change, Feedback, NodeKind, TextSpec};
+pub use backend::{Backend, Change, Feedback, InputMode, NodeKind, TextSpec};
 pub use derived::{Derived, derived};
 pub use effect::effect;
 pub use elements::{
-    Button, Column, CommonProps, Custom, Dropdown, Grid, Image, Label, Panel, PressState,
-    Pressable, PrimaryButton, Row, Setting, Slider, Stack, Toggle, press_state,
+    Button, ColorPicker, Column, CommonProps, Custom, Dropdown, Grid, Image, Label, Modal, Panel,
+    PressState, Pressable, PrimaryButton, Row, ScrollArea, ScrollState, Scrollbar, Setting, Slider,
+    Spinner, Stack, TextField, Toggle, press_state, scroll,
 };
 pub use global::{Global, global};
 pub use layout::{Item, LayoutRule, Space, fit};

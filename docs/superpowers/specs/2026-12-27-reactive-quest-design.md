@@ -895,13 +895,13 @@ There are no dates, because I don't know how much time you have for this.
 | 4 Layout | **Done.** Taffy with ReactiveUI defaults, units, `Grid`, `Stack`/`Pin`, cached text measurement, fixed-size boundaries, and `Custom(LayoutRule)` with `fit` pass. Branch `state-engine` |
 | 5 First UI in the game | **Done** (code + live headset verified; crates.io publish & author outreach pending). Branch `state-engine` |
 | 6 Screens and staying alive | **Done.** `Screen` (with `.left()`/`.right()` & stacked Back-button restoration), `Floating`, `SetupTab`, `mount`/`MountHandle`, `Raw`, scope pause/resume, component error cards, scroll passthrough, zero-TLS Android logging, and live side-by-side multi-mod verification on Beat Saber 1.47.0. Branch `state-engine` |
-| 7 Controls | **In progress.** `Pressable`, `Toggle`, `Slider`, `Dropdown`, `Setting`, tooltips and click/hover feedback are written and pass on desktop; not yet tested on a headset. Six controls are left. Branch `state-engine` |
+| 7 Controls | **In progress.** `Pressable`, `Toggle`, `Slider`, `Dropdown`, `Setting`, `TextField` with a keyboard, `ColorPicker`, `ScrollArea`, `Scrollbar`, `Modal`, `Spinner`, tooltips and click/hover feedback are written and pass on desktop; not yet tested on a headset. Branch `state-engine` |
 | 8 to 12 | Not started |
 
 **Next:**
 
-1. Test the finished Milestone 7 controls on a headset, with either hand.
-2. Build the rest of Milestone 7: `TextField` with a keyboard, `ColorPicker`, `ScrollArea`, `Scrollbar`, `Modal` and `Spinner`.
+1. Test the Milestone 7 controls on a headset, with either hand, using the three menus of the example mod.
+2. Write the plan for Milestone 8.
 
 ```text
 1 Headset proof ────────────────┐
@@ -1012,8 +1012,8 @@ Milestones 2 to 4 need no headset and don't depend on how milestone 1 turns out,
 **Status:** in progress.
 - [x] `Pressable`, `Toggle`, `Slider`, `Dropdown` and `Setting`, with desktop tests.
 - [x] Tooltips, rounded corners, embedded images, and click and hover feedback. The Android mod builds with them.
-- [ ] All of the above checked on a headset, with either hand.
-- [ ] `TextField` with a keyboard, `ColorPicker`, `ScrollArea`, `Scrollbar`, `Modal` and `Spinner`.
+- [x] `TextField` with a keyboard, `ColorPicker`, `ScrollArea`, `Scrollbar`, `Modal` and `Spinner`, with desktop tests. The Android mod builds with them.
+- [ ] All of the above checked on a headset, with either hand. New since the last headset test: clipping with `RectMask2D`, dialogs over the curved screen, the spinner, the scroll speed, and a pivot in the middle of every element instead of its top left corner.
 
 From here on, people can build real settings pages.
 

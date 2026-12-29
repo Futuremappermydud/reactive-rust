@@ -36,6 +36,7 @@ features = [
     "UnityEngine+UI+Image",
     "UnityEngine+UI+Image+Type",
     "UnityEngine+UI+Mask",
+    "UnityEngine+UI+RectMask2D",
     "UnityEngine+Vector4",
     "HMUI+CurvedCanvasSettings",
     "HMUI+CurvedTextMeshPro",

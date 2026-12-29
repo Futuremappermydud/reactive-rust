@@ -11,19 +11,26 @@ use bs_cordl::{
     HMUI::{CurvedTextMeshPro, ImageView, Touchable},
     TMPro::{FontStyles, TextAlignmentOptions},
     UnityEngine::{
-        CanvasGroup, Color as UColor, EventSystems::EventTrigger, GameObject, Object,
-        RectTransform, Transform, UI::Button as UButton, Vector2, Vector3,
+        CanvasGroup, Color as UColor,
+        EventSystems::EventTrigger,
+        GameObject, Object, Quaternion, RectTransform, Transform,
+        UI::{Button as UButton, RectMask2D},
+        Vector2, Vector3,
     },
 };
 use quest_hook::libil2cpp::{Gc, GcTracked, Il2CppString, RefType, SafePtr};
 use reactive_quest_core::{
-    Backend, Change, Color, Feedback, FontStyle, NodeKind, Rect, Size, TextSpec,
+    Backend, Change, Color, Feedback, FontStyle, InputMode, NodeKind, Rect, Size, TextSpec,
 };
 use std::{
     cell::RefCell,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
+
+/// Seconds per turn of something that spins.
+const SPIN_SECONDS: f32 = 1.2;
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
@@ -107,6 +114,7 @@ pub struct UnityNodeInner {
     pub trigger: Option<SafePtr<EventTrigger>>,
     pub touchable: Option<SafePtr<Touchable>>,
     pub canvas_group: Option<SafePtr<CanvasGroup>>,
+    mask: Option<SafePtr<RectMask2D>>,
     image: graphics::OwnedSprite,
     clip: Option<(SafePtr<ImageView>, SafePtr<bs_cordl::UnityEngine::UI::Mask>)>,
     hint: Option<SafePtr<HoverHint>>,
@@ -155,6 +163,7 @@ impl UnityNode {
                 trigger: None,
                 touchable: None,
                 canvas_group: None,
+                mask: None,
                 image: Default::default(),
                 clip: None,
                 hint: None,
@@ -197,6 +206,8 @@ pub struct UnityBackend {
     rounded: graphics::OwnedSprite,
     measurer: Option<SafePtr<CurvedTextMeshPro>>,
     measurer_go: Option<SafePtr<GameObject>>,
+    spinning: Vec<Weak<RefCell<UnityNodeInner>>>,
+    started: Instant,
 }
 
 impl UnityBackend {
@@ -208,7 +219,31 @@ impl UnityBackend {
             rounded: Default::default(),
             measurer: None,
             measurer_go: None,
+            spinning: Vec::new(),
+            started: Instant::now(),
         }
+    }
+
+    /// Turns whatever spins. Called once per frame while the root is active.
+    pub fn tick(&mut self) {
+        if self.spinning.is_empty() {
+            return;
+        }
+        let turn = (self.started.elapsed().as_secs_f64() / f64::from(SPIN_SECONDS)).fract();
+        // Negative is clockwise. A quaternion holds half the angle.
+        let (z, w) = (-(turn as f32) * std::f32::consts::PI).sin_cos();
+        self.spinning.retain(|node| {
+            let Some(node) = node.upgrade() else { return false };
+            let inner = node.borrow();
+            if !inner.rect.is_awake() {
+                return false;
+            }
+            let turned = inner.rect.as_gc().set_localRotation(Quaternion { x: 0.0, y: 0.0, z, w });
+            if let Err(e) = &turned {
+                error!("UnityBackend::tick failed: {e:?}");
+            }
+            turned.is_ok()
+        });
     }
 
     // Use the menu's existing button event so the game controls volume and effects.
@@ -294,10 +329,11 @@ impl UnityBackend {
             rect.SetParent__cordl_bool1(parent_tf, false)?;
             rect.SetSiblingIndex(index as i32)?;
         }
-        // Top-left anchor & pivot: maps Taffy (x, y, w, h) directly via (x, -y) and (w, h).
+        // Anchored to the top left like Taffy's coordinates. The pivot is in the middle, so that
+        // scaling and spinning keep the center in place.
         rect.set_anchorMin(Vector2 { x: 0.0, y: 1.0 })?;
         rect.set_anchorMax(Vector2 { x: 0.0, y: 1.0 })?;
-        rect.set_pivot(Vector2 { x: 0.0, y: 1.0 })?;
+        rect.set_pivot(Vector2 { x: 0.5, y: 0.5 })?;
         rect.set_sizeDelta(Vector2 { x: 0.0, y: 0.0 })?;
         rect.set_anchoredPosition(Vector2 { x: 0.0, y: 0.0 })?;
 
@@ -391,6 +427,7 @@ impl UnityBackend {
                 trigger,
                 touchable: None,
                 canvas_group: None,
+                mask: None,
                 image: Default::default(),
                 clip: None,
                 hint: None,
@@ -454,17 +491,36 @@ impl UnityBackend {
                     inner.rect.as_gc().set_localScale(Vector3 { x: s, y: s, z: 1.0 })?;
                 }
             }
-            Change::Interactive(interactive) => {
-                if interactive && inner.trigger.is_none() {
+            Change::Input(mode) => {
+                if mode != InputMode::None && inner.trigger.is_none() {
                     let go = inner.game_object.as_gc();
                     inner.raycast(true)?;
-                    add_component::<Interactable>(go)?.set_interactable(true)?;
+                    // The game vibrates the controller when it enters one of these.
+                    if mode == InputMode::Active {
+                        add_component::<Interactable>(go)?.set_interactable(true)?;
+                    }
                     let trig = add_component::<EventTrigger>(go)?;
                     let t_ptr = trig.get_pointer() as usize;
                     let is_btn = matches!(inner.kind, NodeKind::Button | NodeKind::PrimaryButton);
                     input::register_trigger(t_ptr, self.root_id, node.key, is_btn);
                     inner.trigger_ptr = Some(t_ptr);
                     inner.trigger = Some(trig.into_safe_ptr());
+                }
+            }
+            Change::Clip(clip) => {
+                if clip && inner.mask.is_none() {
+                    let mask = add_component::<RectMask2D>(inner.game_object.as_gc())?;
+                    inner.mask = Some(mask.into_safe_ptr());
+                }
+                if let Some(mask) = inner.mask.as_ref().filter(|m| m.is_awake()) {
+                    mask.as_gc().set_enabled(clip)?;
+                }
+            }
+            Change::Spin(spin) => {
+                let this = Rc::downgrade(&node.inner);
+                self.spinning.retain(|n| !n.ptr_eq(&this));
+                if spin {
+                    self.spinning.push(this);
                 }
             }
             Change::Radius(radius) => graphics::set_radius(&mut inner, &mut self.rounded, radius)?,
@@ -557,7 +613,8 @@ impl Backend for UnityBackend {
             error!("UnityBackend::place sizeDelta failed: {e:?}");
             return;
         }
-        if let Err(e) = rt.set_anchoredPosition(Vector2 { x: rect.x, y: -rect.y }) {
+        let center = Vector2 { x: rect.x + rect.width / 2.0, y: -(rect.y + rect.height / 2.0) };
+        if let Err(e) = rt.set_anchoredPosition(center) {
             error!("UnityBackend::place anchoredPosition failed: {e:?}");
         }
     }

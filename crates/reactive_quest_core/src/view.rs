@@ -172,6 +172,15 @@ impl MountCtx {
         id
     }
 
+    /// Creates an overlay that covers the whole root, however deep this context is. Like
+    /// [`create_node`](Self::create_node), it's destroyed when the current scope ends.
+    pub fn create_overlay(&self) -> NodeId {
+        let id = self.host.borrow_mut().create_overlay();
+        let host = self.host.clone();
+        on_cleanup(move || host.borrow_mut().destroy(id));
+        id
+    }
+
     /// Returns the backend-specific raw handle for `node`, if any.
     pub fn raw_handle(&self, node: NodeId) -> Option<Box<dyn std::any::Any>> {
         self.host.borrow().raw_handle(node)

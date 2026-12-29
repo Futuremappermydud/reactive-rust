@@ -32,7 +32,22 @@ pub enum Change {
     Alpha(f32),
     Scale(f32),
     Tooltip(Option<String>),
-    Interactive(bool),
+    Input(InputMode),
+    /// Hides whatever its children draw outside of it.
+    Clip(bool),
+    /// Turns it around its center at a steady speed while its screen is open.
+    Spin(bool),
+}
+
+/// How a node takes part in pointer input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InputMode {
+    /// The pointer goes through it.
+    #[default]
+    None,
+    /// It catches the pointer, but doesn't feel like something to click: no hover vibration.
+    Passive,
+    Active,
 }
 
 /// Text parameters passed to [`Backend::measure_text`].
@@ -144,16 +159,27 @@ pub struct Handlers {
     pub on_release: Callback<()>,
     pub on_drag: Callback<(f32, f32)>,
     pub on_scroll: Callback<(f32, f32)>,
+    /// Catches the pointer without hover feedback, like the area behind a dialog.
+    pub passive: bool,
 }
 
 impl Handlers {
     pub fn any(&self) -> bool {
-        self.on_click.is_some()
+        self.mode() != InputMode::None
+    }
+
+    /// Something that only scrolls is passive, so a scrolling area doesn't vibrate on hover.
+    pub fn mode(&self) -> InputMode {
+        let active = self.on_click.is_some()
             || self.on_hover.is_some()
             || self.on_press.is_some()
             || self.on_release.is_some()
-            || self.on_drag.is_some()
-            || self.on_scroll.is_some()
+            || self.on_drag.is_some();
+        match (active, self.passive) {
+            (true, false) => InputMode::Active,
+            _ if active || self.passive || self.on_scroll.is_some() => InputMode::Passive,
+            _ => InputMode::None,
+        }
     }
 }
 
@@ -166,12 +192,19 @@ new_key_type! {
 pub trait Host: 'static {
     fn root(&self) -> NodeId;
     fn create(&mut self, kind: NodeKind, parent: NodeId, index: usize) -> NodeId;
+    /// Creates a container that fills the root and is drawn over everything else in it.
+    fn create_overlay(&mut self) -> NodeId;
+    /// Puts an overlay in front of the other ones.
+    fn raise_overlay(&mut self, node: NodeId);
     fn move_to(&mut self, node: NodeId, parent: NodeId, index: usize);
     fn destroy(&mut self, node: NodeId);
     fn set(&mut self, node: NodeId, change: Change);
     fn set_layout(&mut self, node: NodeId, update: Box<dyn FnOnce(&mut LayoutProps)>);
     fn set_layout_rule(&mut self, node: NodeId, rule: Rc<dyn LayoutRule>);
     fn set_handlers(&mut self, node: NodeId, handlers: Handlers);
+    /// Calls `f` whenever layout gives the node another size. It runs in the middle of layout, so
+    /// it may only write signals.
+    fn watch_size(&mut self, node: NodeId, f: Rc<dyn Fn(Size)>);
     fn feedback(&mut self, kind: Feedback);
     fn raw_handle(&self, node: NodeId) -> Option<Box<dyn std::any::Any>>;
     /// Recomputes layout if dirty and writes updated rects to the backend.
@@ -187,6 +220,8 @@ pub struct BackendHost<B: Backend> {
     backend_nodes: SecondaryMap<NodeId, B::Node>,
     handlers: SecondaryMap<NodeId, Handlers>,
     meta: SecondaryMap<NodeId, LayoutNodeMeta>,
+    /// Children of the root that cover it. They always come after its other children.
+    overlays: Vec<NodeId>,
     engine: LayoutEngine,
 }
 
@@ -201,7 +236,16 @@ impl<B: Backend> BackendHost<B> {
         let mut meta = SecondaryMap::new();
         meta.insert(root, LayoutNodeMeta::new(NodeKind::Container, None));
         let engine = LayoutEngine::new(root);
-        BackendHost { backend, root, nodes, backend_nodes, handlers, meta, engine }
+        BackendHost {
+            backend,
+            root,
+            nodes,
+            backend_nodes,
+            handlers,
+            meta,
+            overlays: Vec::new(),
+            engine,
+        }
     }
 
     pub fn backend_node(&self, id: NodeId) -> Option<&B::Node> {
@@ -218,6 +262,16 @@ impl<B: Backend> BackendHost<B> {
 
     pub fn children_of(&self, id: NodeId) -> &[NodeId] {
         self.meta.get(id).map_or(&[], |m| &m.children)
+    }
+
+    pub fn is_overlay(&self, id: NodeId) -> bool {
+        self.overlays.contains(&id)
+    }
+
+    /// The overlay in front of everything else, if one is open.
+    pub fn top_overlay(&self) -> Option<NodeId> {
+        let visible = |id: &NodeId| self.meta.get(*id).is_some_and(|m| m.props.visible);
+        self.overlays.iter().rev().copied().find(visible)
     }
 
     pub fn parent_of(&self, id: NodeId) -> Option<NodeId> {
@@ -260,6 +314,27 @@ impl<B: Backend> Host for BackendHost<B> {
         id
     }
 
+    fn create_overlay(&mut self) -> NodeId {
+        let id = self.create(NodeKind::Container, self.root, usize::MAX);
+        self.overlays.push(id);
+        self.set_layout(
+            id,
+            Box::new(|l| {
+                l.mode = ContainerMode::Stack;
+                l.pin = Some(Pin::Fill);
+            }),
+        );
+        id
+    }
+
+    fn raise_overlay(&mut self, node: NodeId) {
+        if let Some(pos) = self.overlays.iter().position(|&n| n == node) {
+            self.overlays[pos..].rotate_left(1);
+            let last = self.meta[self.root].children.len() - 1;
+            self.move_to(node, self.root, last);
+        }
+    }
+
     fn move_to(&mut self, node: NodeId, parent: NodeId, index: usize) {
         let Some(p) = self.meta.get_mut(parent) else { return };
         if let Some(pos) = p.children.iter().position(|&c| c == node) {
@@ -285,6 +360,7 @@ impl<B: Backend> Host for BackendHost<B> {
         }
         let bn = self.backend_nodes.remove(node);
         self.handlers.remove(node);
+        self.overlays.retain(|&n| n != node);
         let Some(m) = self.meta.remove(node) else { return };
         if let Some(parent) = m.parent
             && let Some(p) = self.meta.get_mut(parent)
@@ -343,6 +419,26 @@ impl<B: Backend> Host for BackendHost<B> {
         if m.props == before {
             return;
         }
+        // Moving something doesn't change any size, so scrolling and dragging skip layout.
+        let moved = LayoutProps { x: before.x, y: before.y, ..m.props.clone() } == before;
+        if moved {
+            let (dx, dy) = (m.props.x - before.x, m.props.y - before.y);
+            // A custom rule places its children itself and doesn't look at `x` and `y`.
+            let by_rule =
+                m.parent.is_some_and(|p| self.meta.get(p).is_some_and(|p| p.rule.is_some()));
+            let m = &mut self.meta[node];
+            if !by_rule && let Some(rect) = &mut m.last_rect {
+                rect.x += dx;
+                rect.y += dy;
+                let rect = *rect;
+                if m.props.visible
+                    && let Some(bn) = self.backend_nodes.get(node)
+                {
+                    self.backend.place(bn, rect);
+                }
+            }
+            return;
+        }
         let affects_outer = m.props.width != before.width
             || m.props.height != before.height
             || m.props.min_width != before.min_width
@@ -375,11 +471,17 @@ impl<B: Backend> Host for BackendHost<B> {
 
     fn set_handlers(&mut self, node: NodeId, handlers: Handlers) {
         if let Some(entry) = self.handlers.get_mut(node) {
-            let interactive = handlers.any();
+            let mode = handlers.mode();
             *entry = handlers;
             if let Some(bn) = self.backend_nodes.get(node) {
-                self.backend.set(bn, Change::Interactive(interactive));
+                self.backend.set(bn, Change::Input(mode));
             }
+        }
+    }
+
+    fn watch_size(&mut self, node: NodeId, f: Rc<dyn Fn(Size)>) {
+        if let Some(m) = self.meta.get_mut(node) {
+            m.on_size = Some(f);
         }
     }
 

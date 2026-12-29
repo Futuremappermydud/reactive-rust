@@ -4,9 +4,10 @@
 use crate::{
     backend::{Change, ContainerMode, Handlers, NodeId, NodeKind},
     prop::{IntoProp, IntoText, Prop, Text},
-    types::{Align, Color, Edges, FontStyle, ImageSource, Justify, Length, Pin},
+    types::{Align, Color, Edges, FontStyle, ImageSource, Justify, Length, Pin, Size},
     view::{AnyView, Children, MountCtx, View},
 };
+use std::rc::Rc;
 
 /// Shared properties accepted by every element and every `#[component]`.
 #[derive(Default)]
@@ -29,6 +30,8 @@ pub struct CommonProps {
     pub scale: Option<Prop<f32>>,
     pub tooltip: Option<Text>,
     pub handlers: Handlers,
+    /// For our own controls: called with the size that layout gave the element.
+    pub(crate) on_size: Option<Rc<dyn Fn(Size)>>,
 }
 
 impl CommonProps {
@@ -51,6 +54,7 @@ impl CommonProps {
             && self.scale.is_none()
             && self.tooltip.is_none()
             && !self.handlers.any()
+            && self.on_size.is_none()
     }
 
     pub fn apply(self, ctx: &MountCtx, node: NodeId) {
@@ -99,6 +103,9 @@ impl CommonProps {
         }
         if self.handlers.any() {
             ctx.host.borrow_mut().set_handlers(node, self.handlers);
+        }
+        if let Some(on_size) = self.on_size {
+            ctx.host.borrow_mut().watch_size(node, on_size);
         }
     }
 }
@@ -314,8 +321,9 @@ impl Column {
 impl_common_props!(Column);
 impl_container_props!(Column);
 
-impl View for Column {
-    fn mount(self, ctx: &MountCtx) {
+impl Column {
+    /// Mounts it and returns its node, for our own controls.
+    fn mount_node(self, ctx: &MountCtx) -> NodeId {
         mount_container(
             ctx,
             NodeKind::Container,
@@ -327,7 +335,13 @@ impl View for Column {
             None,
             None,
             self.children,
-        );
+        )
+    }
+}
+
+impl View for Column {
+    fn mount(self, ctx: &MountCtx) {
+        self.mount_node(ctx);
     }
 }
 
@@ -349,8 +363,9 @@ impl Row {
 impl_common_props!(Row);
 impl_container_props!(Row);
 
-impl View for Row {
-    fn mount(self, ctx: &MountCtx) {
+impl Row {
+    /// Mounts it and returns its node, for our own controls.
+    fn mount_node(self, ctx: &MountCtx) -> NodeId {
         mount_container(
             ctx,
             NodeKind::Container,
@@ -362,7 +377,13 @@ impl View for Row {
             None,
             None,
             self.children,
-        );
+        )
+    }
+}
+
+impl View for Row {
+    fn mount(self, ctx: &MountCtx) {
+        self.mount_node(ctx);
     }
 }
 
@@ -431,8 +452,9 @@ impl Stack {
 impl_common_props!(Stack);
 impl_container_props!(Stack);
 
-impl View for Stack {
-    fn mount(self, ctx: &MountCtx) {
+impl Stack {
+    /// Mounts it and returns its node, for our own controls.
+    fn mount_node(self, ctx: &MountCtx) -> NodeId {
         mount_container(
             ctx,
             NodeKind::Container,
@@ -444,7 +466,13 @@ impl View for Stack {
             None,
             None,
             self.children,
-        );
+        )
+    }
+}
+
+impl View for Stack {
+    fn mount(self, ctx: &MountCtx) {
+        self.mount_node(ctx);
     }
 }
 
@@ -761,5 +789,15 @@ impl View for Custom {
     }
 }
 
+mod color_picker;
 mod controls;
+mod modal;
+mod scroll;
+mod spinner;
+mod text_field;
+pub use color_picker::*;
 pub use controls::*;
+pub use modal::*;
+pub use scroll::*;
+pub use spinner::*;
+pub use text_field::*;

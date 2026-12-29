@@ -21,6 +21,32 @@ impl Color {
     pub const fn alpha(self, a: f32) -> Self {
         Color { a, ..self }
     }
+
+    /// An opaque color from its hue in degrees, and its saturation and brightness in `0.0..=1.0`.
+    pub fn hsv(hue: f32, saturation: f32, brightness: f32) -> Self {
+        let channel = |n: f32| {
+            let k = (n + hue.rem_euclid(360.0) / 60.0) % 6.0;
+            brightness * (1.0 - saturation * k.min(4.0 - k).clamp(0.0, 1.0))
+        };
+        Color::rgb(channel(5.0), channel(3.0), channel(1.0))
+    }
+
+    /// The hue in degrees, and the saturation and brightness in `0.0..=1.0`. The hue of a gray is
+    /// 0, and so is the saturation of black.
+    pub fn to_hsv(self) -> (f32, f32, f32) {
+        let max = self.r.max(self.g).max(self.b);
+        let range = max - self.r.min(self.g).min(self.b);
+        let hue = if range <= 0.0 {
+            0.0
+        } else if max == self.r {
+            60.0 * ((self.g - self.b) / range).rem_euclid(6.0)
+        } else if max == self.g {
+            60.0 * ((self.b - self.r) / range + 2.0)
+        } else {
+            60.0 * ((self.r - self.g) / range + 4.0)
+        };
+        (hue, if max <= 0.0 { 0.0 } else { range / max }, max)
+    }
 }
 
 pub const WHITE: Color = Color::rgb(1.0, 1.0, 1.0);

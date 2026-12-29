@@ -2,7 +2,9 @@
 
 use crate::{
     FrameReport, Scope,
-    backend::{Backend, BackendHost, Change, Feedback, Host, NodeId, NodeKind, TextSpec},
+    backend::{
+        Backend, BackendHost, Change, Feedback, Host, InputMode, NodeId, NodeKind, TextSpec,
+    },
     frame,
     types::{Color, FontStyle, ImageSource, Rect, Size},
     view::{MountCtx, View},
@@ -33,7 +35,9 @@ pub struct TestNodeData {
     pub alpha: f32,
     pub scale: f32,
     pub tooltip: Option<String>,
-    pub interactive: bool,
+    pub input: InputMode,
+    pub clip: bool,
+    pub spinning: bool,
     pub rect: Rect,
 }
 
@@ -53,7 +57,9 @@ impl TestNodeData {
             alpha: 1.0,
             scale: 1.0,
             tooltip: None,
-            interactive: false,
+            input: InputMode::None,
+            clip: false,
+            spinning: false,
             rect: Rect::ZERO,
         }
     }
@@ -153,7 +159,9 @@ impl Backend for TestBackend {
             Change::Alpha(a) => data.alpha = a,
             Change::Scale(s) => data.scale = s,
             Change::Tooltip(t) => data.tooltip = t,
-            Change::Interactive(i) => data.interactive = i,
+            Change::Input(mode) => data.input = mode,
+            Change::Clip(clip) => data.clip = clip,
+            Change::Spin(spin) => data.spinning = spin,
         }
     }
 
@@ -333,6 +341,11 @@ impl TestUi {
         self.host.borrow().measure_misses()
     }
 
+    /// A node by its id, for something without a text.
+    pub fn node(&self, id: NodeId) -> TestNode<'_> {
+        TestNode { ui: self, id }
+    }
+
     /// Returns all mounted child nodes of `root` (or of the node found by `id`), in order.
     pub fn children(&self) -> Vec<TestNode<'_>> {
         let ids = self.host.borrow().children_of(self.host.borrow().root()).to_vec();
@@ -416,6 +429,10 @@ impl TestUi {
             chain.push(id);
             cur = host.parent_of(id);
         }
+        // An open dialog blocks everything behind it, as it does in the game.
+        if host.top_overlay().is_some_and(|top| !chain.contains(&top)) {
+            return Vec::new();
+        }
         chain
     }
 }
@@ -434,12 +451,12 @@ pub struct TestNode<'a> {
     id: NodeId,
 }
 
-impl TestNode<'_> {
+impl<'a> TestNode<'a> {
     pub fn id(&self) -> NodeId {
         self.id
     }
 
-    pub fn children(&self) -> Vec<TestNode<'_>> {
+    pub fn children(&self) -> Vec<TestNode<'a>> {
         let ids = self.ui.host.borrow().children_of(self.id).to_vec();
         ids.into_iter().map(|id| TestNode { ui: self.ui, id }).collect()
     }
@@ -475,11 +492,9 @@ impl TestNode<'_> {
     /// Simulates hovering (`true` = enter, `false` = exit), then runs a frame.
     pub fn hover(&self, inside: bool) -> FrameReport {
         if inside
-            && self
-                .ui
-                .ancestor_chain(self.id)
-                .into_iter()
-                .any(|id| self.ui.host.borrow().handlers(id).is_some_and(|h| h.any()))
+            && self.ui.ancestor_chain(self.id).into_iter().any(|id| {
+                self.ui.host.borrow().handlers(id).is_some_and(|h| h.mode() == InputMode::Active)
+            })
         {
             self.ui.host.borrow_mut().feedback(Feedback::Hover);
         }

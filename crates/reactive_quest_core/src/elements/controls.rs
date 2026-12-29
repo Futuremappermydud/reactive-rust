@@ -1,7 +1,7 @@
 //! Signal-bound controls built from the same elements used by application views.
 use super::*;
 use crate::{BLUE, Callback, INK, NumExt, Signal, WHITE, on_cleanup, signal, views};
-use std::{fmt::Display, ops::RangeInclusive, rc::Rc};
+use std::{fmt::Display, ops::RangeInclusive};
 
 /// Pointer state for one [`Pressable`]. Read it from reactive properties.
 #[derive(Clone, Copy)]

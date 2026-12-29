@@ -180,9 +180,10 @@ fn parse_view_expr(input: ParseStream) -> syn::Result<Expr> {
 
 fn known_positional_arity(name: &str) -> Option<usize> {
     match name {
-        "Column" | "Row" | "Panel" | "Stack" | "Grid" | "Pressable" => Some(0),
+        "Column" | "Row" | "Panel" | "Stack" | "Grid" | "Pressable" | "Modal" | "ScrollArea"
+        | "Spinner" => Some(0),
         "Label" | "Image" | "Button" | "PrimaryButton" | "Custom" | "Toggle" | "Setting"
-        | "Slider" | "Dropdown" => Some(1),
+        | "Slider" | "Dropdown" | "TextField" | "ColorPicker" | "Scrollbar" => Some(1),
         _ => None,
     }
 }

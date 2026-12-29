@@ -162,8 +162,9 @@ pub fn mount_root_with_options(
     // screen so `align: Center, justify: Center` centers it within the ViewController.
     let single_root_child = {
         let h = host.borrow();
-        let children = h.children_of(h.root());
-        (children.len() == 1).then(|| children[0])
+        let mut children = h.children_of(h.root()).iter().filter(|&&c| !h.is_overlay(c));
+        let first = children.next().copied();
+        first.filter(|_| children.next().is_none())
     };
     if let Some(child) = single_root_child {
         host.borrow_mut().set_layout(
@@ -311,7 +312,9 @@ fn step_frame() -> Game {
     });
     for (host, rect) in active_roots {
         let viewport = rect_size(&rect);
-        host.borrow_mut().layout(viewport);
+        let mut host = host.borrow_mut();
+        host.layout(viewport);
+        host.backend.tick();
     }
     Ok(())
 }

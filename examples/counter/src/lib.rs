@@ -40,6 +40,54 @@ pub fn Settings() -> impl View {
     }
 }
 
+/// A third menu entry with the other controls: text, scrolling, a color, a dialog and a spinner.
+#[component]
+pub fn Controls() -> impl View {
+    let search = signal(String::new());
+    let color = signal(SKY);
+    let asking = signal(false);
+    let removed = signal(0);
+    let position = scroll();
+    let matching = move || {
+        let wanted = search().to_lowercase();
+        (1..=30)
+            .map(|i| format!("Song {i}"))
+            .filter(|song| song.to_lowercase().contains(&wanted))
+            .collect::<Vec<_>>()
+    };
+
+    ui! {
+        Column(align: Center, justify: Center) {
+            Panel(gap: 2, width: 96, height: 66, padding: 4, radius: 4, color: INK) {
+                Row(gap: 2, align: Center) {
+                    TextField(search, placeholder: "Search", max_length: 20, grow: 1)
+                    ColorPicker(color, tooltip: "Color of the songs")
+                    Spinner(size: 6, color: color)
+                }
+                Row(gap: 1, grow: 1, shrink: 1) {
+                    ScrollArea(scroll: position, gap: 1, grow: 1) {
+                        for song in matching() {
+                            Label("{song}", height: 6, color: color)
+                        }
+                    }
+                    Scrollbar(position)
+                }
+                Row(gap: 2, align: Center, justify: SpaceBetween) {
+                    Label("Removed {removed} times")
+                    Button("Remove", on_click: || asking.set(true))
+                }
+                Modal(open: asking, padding: 4, gap: 3, align: Center) {
+                    Label("Pretend to remove a song?")
+                    Row(gap: 2) {
+                        Button("Keep it", on_click: || asking.set(false))
+                        PrimaryButton("Yes", on_click: || { removed += 1; asking.set(false) })
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 extern "C" fn setup(info: &mut scotland2_rs::scotland2_raw::CModInfo) {
@@ -57,6 +105,8 @@ extern "C" fn setup(info: &mut scotland2_rs::scotland2_raw::CModInfo) {
 extern "C" fn late_load() {
     reactive_quest::init();
 
+    Screen::new("Example controls", || ui! { Controls() })
+        .add_to_mod_menu("Try text, scrolling, colors and dialogs");
     Screen::new("Example settings", || ui! { Settings() })
         .add_to_mod_menu("Try the settings controls");
     Screen::new("Counter", || ui! { Counter() }).add_to_mod_menu("Count things, in VR");
@@ -78,6 +128,21 @@ mod tests {
         ui.find("Spanish").click();
         assert!(!ui.has_text("English"));
         assert!(ui.has_text("Spanish"));
+    }
+
+    #[test]
+    fn controls_work_together() {
+        let ui = testing::mount_in(Size::new(160.0, 80.0), || ui! { Controls() });
+        ui.find("Search").click();
+        for key in ["s", "o", "n", "g", "Space", "3"] {
+            ui.find(key).click();
+        }
+        ui.find("Done").click();
+        assert!(ui.has_text("Song 3") && ui.has_text("Song 30") && !ui.has_text("Song 4"));
+        ui.find("Remove").click();
+        ui.find("Yes").click();
+        assert!(ui.has_text("Removed 1 times"));
+        assert!(!ui.has_text("Yes"));
     }
 
     #[test]
